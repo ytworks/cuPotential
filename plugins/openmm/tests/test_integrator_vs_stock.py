@@ -88,15 +88,15 @@ def _water():
     return system, positions
 
 
-def _dhfr():
-    """DHFR in water, 23,558 atoms, HBonds constraints: SETTLE for the water and
-    SHAKE for the protein's bonds to hydrogen. The smallest protein in data/."""
+def _dhfr(constraints=app.HBonds):
+    """DHFR in water, 23,558 atoms. HBonds needs SETTLE and SHAKE, while
+    AllBonds and HAngles also exercise CCMA."""
     from data.datasets import load_dataset, template_pins
     dataset = load_dataset("dhfr")
     ff = app.ForceField("amber14-all.xml", "amber14/tip3pfb.xml")
     system = ff.createSystem(dataset.topology, nonbondedMethod=app.PME,
                              nonbondedCutoff=0.9 * unit.nanometer,
-                             constraints=app.HBonds, rigidWater=True,
+                             constraints=constraints, rigidWater=True,
                              residueTemplates=template_pins(dataset.topology))
     return system, dataset.coords
 
@@ -135,7 +135,7 @@ def _masses(system):
 
 
 @functools.lru_cache(maxsize=None)
-def _prepared(name):
+def _prepared(name, **system_options):
     """(System, positions, velocities) of an equilibrated start, shared by every
     test of the system.
 
@@ -144,7 +144,7 @@ def _prepared(name):
     are applied to 1e-10 and its total momentum is zero, so both integrators
     start from one state that satisfies both of their constraint tolerances.
     """
-    system, positions = _BUILDERS[name]()
+    system, positions = _BUILDERS[name](**system_options)
     _without_cm_remover(system)
     replace_nonbonded(system)
     integrator = mm.LangevinMiddleIntegrator(TEMPERATURE, FRICTION, 0.002)
@@ -284,15 +284,8 @@ def _errors(got, ref, x0):
     }
 
 
-@pytest.mark.parametrize("precision", ["mixed", "single"])
-@pytest.mark.parametrize("dt_fs", [2, 4])
-@pytest.mark.parametrize("name", ["water", "dhfr", "lj"])
-def test_deterministic(request, plugin_dir, name, dt_fs, precision):
-    _skip_missing(name)
-    system, x, v = _prepared(name)
-    dt = dt_fs * 1e-3
-    constraints = _constraints(system)
-
+def _stock_reference(system, x, v, precision, dt):
+    """Reference trajectory and response to one float32 rounding of the start."""
     ref, _ = _trajectory(system, x, v, precision, dt, plugin=False)
     spread = {}
     for seed in _PERTURBATION_SEEDS:
@@ -302,6 +295,18 @@ def test_deterministic(request, plugin_dir, name, dt_fs, precision):
         for key, e in _errors(perturbed, ref, x).items():
             spread[key] = max(spread.get(key, 0.0), e)
     tolerance = {key: _SPREAD_FACTOR[key] * s for key, s in spread.items()}
+    return ref, spread, tolerance
+
+
+@pytest.mark.parametrize("precision", ["mixed", "single"])
+@pytest.mark.parametrize("dt_fs", [2, 4])
+@pytest.mark.parametrize("name", ["water", "dhfr", "lj"])
+def test_deterministic(request, plugin_dir, name, dt_fs, precision):
+    _skip_missing(name)
+    system, x, v = _prepared(name)
+    dt = dt_fs * 1e-3
+    constraints = _constraints(system)
+    ref, spread, tolerance = _stock_reference(system, x, v, precision, dt)
     print(f"{name} {dt_fs} fs {precision}: stock spread "
           + " ".join(f"{k} {s:.2e}" for k, s in spread.items()))
 
