@@ -152,11 +152,14 @@ set_source_files_properties(${SWIG_IFACE} PROPERTIES
     CPLUSPLUS ON
     SWIG_MODULE_NAME nvplugin
     USE_TARGET_INCLUDE_DIRECTORIES ON)
+if(NV_OPENMM_SERIES STREQUAL "8.4")
+    set_property(SOURCE ${SWIG_IFACE} PROPERTY COMPILE_DEFINITIONS NV_OPENMM_84)
+endif()
 
 swig_add_library(nvplugin
     TYPE SHARED
     LANGUAGE python
-    OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/swig"
+    OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/swig"
     OUTFILE_DIR "${CMAKE_CURRENT_BINARY_DIR}/swig"
     SOURCES ${SWIG_IFACE})
 
@@ -168,15 +171,15 @@ target_link_libraries(nvplugin PRIVATE
     ${OPENMM_CORE_LIBRARY}
     Python3::Module)
 set_target_properties(nvplugin PROPERTIES
-    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/swig"
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/swig"
     OUTPUT_NAME "_nvplugin"
     PREFIX ""
     SUFFIX ".so"
     # RUNPATH so _nvplugin.so finds libOpenMMNvidia.so:
     #   $ORIGIN/lib                  — wheel layout (nv_openmm_plugin/lib/)
-    #   $ORIGIN/../../build/cpp  — source tree (cpp/swig/ -> build/cpp/)
+    #   $ORIGIN/..      — build tree (cpp/swig/ -> cpp/)
     LINK_FLAGS "-Wl,--enable-new-dtags"
     BUILD_WITH_INSTALL_RPATH TRUE
-    INSTALL_RPATH "\$ORIGIN/lib;\$ORIGIN/../../build/cpp")
+    INSTALL_RPATH "\$ORIGIN/lib;\$ORIGIN/..")
 
 ENABLE_TESTING()

@@ -75,7 +75,7 @@ target_compile_features(${SHARED_TARGET} PRIVATE cxx_std_17)
 # Expression compilation and prepared layouts belong to Cupo::Runtime.
 # Record the plugin's CUDA toolkit for package compatibility checks.
 file(WRITE "${CMAKE_BINARY_DIR}/plugin_build.json"
-    "{\"cuda_min\": \"${CUDAToolkit_VERSION_MAJOR}.${CUDAToolkit_VERSION_MINOR}\"}\n")
+    "{\"cuda_min\": \"${CUDAToolkit_VERSION_MAJOR}.${CUDAToolkit_VERSION_MINOR}\", \"openmm_series\": \"${NV_OPENMM_SERIES}\"}\n")
 
 SET_TARGET_PROPERTIES(${SHARED_TARGET} PROPERTIES
     CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}"
@@ -86,6 +86,7 @@ SET_TARGET_PROPERTIES(${SHARED_TARGET} PROPERTIES
     #   $ORIGIN              — wheel layout (all .so's co-located in lib/)
     #   $ORIGIN/../../..              — tarball layout (build/cpp/platforms/cuda/ -> build/)
     #   $ORIGIN/../../../../../../build — source tree (plugins/openmm/build/cpp/platforms/cuda/ -> repo/build/)
+    #   One additional level for build/openmm-<series>/cpp/platforms/cuda/
     #   $ORIGIN/../../../..           — installed wheel: <site-packages>/nv_openmm_plugin/lib
     #                                   -> the environment's lib/, for libcudart.so.13
     #                                   and libOpenMM.so
@@ -96,7 +97,7 @@ SET_TARGET_PROPERTIES(${SHARED_TARGET} PROPERTIES
     # The last two exist because pip, unlike conda-build, relocates nothing.
     SKIP_BUILD_RPATH FALSE
     BUILD_WITH_INSTALL_RPATH TRUE
-    INSTALL_RPATH "\$ORIGIN;\$ORIGIN/../../..;\$ORIGIN/../../../../../../build;\$ORIGIN/../../../..;\$ORIGIN/../../nvidia/cu${CUDAToolkit_VERSION_MAJOR}/lib"
+    INSTALL_RPATH "\$ORIGIN;\$ORIGIN/../../..;\$ORIGIN/../../../../../../build;\$ORIGIN/../../../../../../../build;\$ORIGIN/../../../..;\$ORIGIN/../../nvidia/cu${CUDAToolkit_VERSION_MAJOR}/lib"
     INSTALL_RPATH_USE_LINK_PATH FALSE)
 
 # Match OpenMM's JIT path, which compiles every kernel with --use_fast_math
