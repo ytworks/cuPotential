@@ -23,13 +23,9 @@ namespace NvOpenMM {
  * template per kernel instantiated on the compute type -- no dependency on
  * OpenMM's runtime kernel compiler. Everything lives in CudaLangevinMiddleKernel.cu
  * (host side included, so it can write <<<>>>), which keeps the launchers file-local.
- * The fused one-kernel step runs eagerly on OpenMM's stream 0; the separate
- * kernels run on our own capturable stream so they can be captured into a CUDA
- * graph.
- *
- * Only SETTLE (rigid water) and SHAKE (H-clusters) constraints are implemented;
- * systems needing coupled/CCMA constraints are rejected at
- * initialize() with an OpenMMException rather than silently mis-integrated.
+ * Systems requiring CCMA run the three BAOAB stages on OpenMM's current
+ * stream, with OpenMM's CUDA constraint solvers between stages. Other systems
+ * can fuse the entire step or capture the separate kernels on a private stream.
  */
 class CudaIntegrateLangevinMiddleStepKernel : public IntegrateLangevinMiddleStepKernel {
 public:
@@ -51,9 +47,8 @@ public:
     void createCheckpoint(std::ostream& stream) const override;
     void loadCheckpoint(std::istream& stream) override;
 private:
-    // Launch the full step (incr + Part1 + settle/shake vel + Part2 + settle/shake
-    // pos + Part3) with our OWN SETTLE/SHAKE, via the AOT launchers on `stream`.
-    // Runs both eagerly (stream 0) and under graph capture (our own stream).
+    // Launch the full step on `stream`. With CCMA this must be OpenMM's current
+    // stream, including during whole-step capture.
     // launchStep binds `mixedPrec` to a compute type and calls launchStepT with it;
     // that is the only precision branch on the whole path. (Real is float or
     // matx::fltflt, or double for mixed precision on a GPU with fast FP64 -- all
@@ -91,8 +86,7 @@ private:
     double prevConstraintTolerance = -1;
     OpenMM::ComputeArray langevinCoefficients, plannedDisplacement, comMomentumPartials, stepCount;
     // CUDA-graph capture of the per-step device work (env CUPO_PLUGIN_CUDA_GRAPH=0 disables).
-    // Off for the fused step, which runs eagerly on stream 0 unless
-    // CUPO_PLUGIN_INTEGRATOR_GRAPH=1.
+    // Off for CCMA and, unless CUPO_PLUGIN_INTEGRATOR_GRAPH=1, the fused step.
     bool graphEnabled, graphCaptured;
     int graphWarmup;
     cudaGraph_t graph;

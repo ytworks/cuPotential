@@ -20,8 +20,9 @@ class MonteCarloBarostatImpl;   // for the barostat force-fusion hook in step()
  * A LangevinMiddle (BAOAB) integrator, GPU-accelerated by the Nvidia/Cupo plugin.
  *
  * It reproduces OpenMM's stock LangevinMiddleIntegrator math and precision
- * (single or mixed; double is not supported), with its own SETTLE/SHAKE
- * constraint kernels and counter-based Philox noise. Checkpoints preserve the
+ * (single or mixed; double is not supported), with counter-based Philox noise.
+ * Systems requiring CCMA use OpenMM's CUDA solvers for all constraints. Other
+ * systems use the plugin's SETTLE/SHAKE kernels. Checkpoints preserve the
  * resolved noise seed and private step counter. Another intentional difference is
  * center-of-mass motion removal: instead of a separate CMMotionRemover force
  * running a two-pass reduction every step, this integrator removes the COM
