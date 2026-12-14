@@ -13,6 +13,7 @@ source:
 
 build:
   number: 0
+  string: py312_omm{{ runtime['openmm_series'] | replace('.', '') }}_0
   # Drop the `python` run_export and state the constraint ourselves.
   #
   # conda-forge's python-3.12.14-h5f976f7_2_cpython exports a dependency on a
@@ -54,17 +55,14 @@ requirements:
   # OpenMM is capped to the series these binaries were compiled against, not left
   # open-ended. Its shared library is plain `libOpenMM.so` -- no version in the
   # soname -- so the loader will happily bind our plugin to any OpenMM the solver
-  # feels like installing, across an ABI that changes between minor releases. With
-  # `>=8.4` an install test resolved openmm 8.6.0 and got that far without a
-  # murmur. Bump this when the plugin is rebuilt against a newer OpenMM, together
-  # with the wheel's cap in write_package_metadata.py.
+  # feels like installing, across an ABI that changes between minor releases.
   run:
     # >=3.12,<3.13 rather than >=3.10: this ships a compiled extension built
     # against the host python above, so it is ABI-bound to that series. The
     # ignored run_export used to supply this bound; with it ignored, it has to
     # be stated. python_abi still arrives by run_export and pins the ABI itself.
     - python >=3.12,<3.13.0a0
-    - openmm >=8.4,<8.5.0a0
+    - openmm >={{ runtime['openmm_series'] }},<{{ runtime['openmm_max'] }}.0a0
     - cuda-version >={{ runtime['cuda_min'] }},<{{ runtime['cuda_max'] }}
     - cuda-cudart >={{ runtime['cuda_min'] }},<{{ runtime['cuda_max'] }}
     - libcufft >={{ runtime['cufft_min'] }},<{{ runtime['cufft_max'] }}

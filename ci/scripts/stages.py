@@ -467,10 +467,8 @@ def customer_env_release_files():
 # them: plugins/openmm/samples/run_docker, in the dev image, with the plugin this
 # tree built, or unpacked from the CI's tarball of the plugin's build and tests
 # (unpack_openmm). Both samples.
-_PLUGIN_FILES = ("build/cpp/libOpenMMNvidia.so",
-                 "build/cpp/platforms/cuda/libOpenMMNvidiaCUDA.so",
-                 "cpp/swig/_nvplugin.so", "cpp/swig/nvplugin.py",
-                 "python/nv_openmm_plugin/__init__.py")
+_PLUGIN_FILES = ("lib/libOpenMMNvidia.so", "lib/libOpenMMNvidiaCUDA.so",
+                 "_nvplugin.so", "nvplugin.py", "runtime_build.json", "__init__.py")
 _SAMPLES = ("solvated_systems", "alchemical")
 # Run by run_docker in samples/: what the samples' common.sh imports, given the
 # plugin directory, and where from.
@@ -490,44 +488,20 @@ def _docker_on_host():
        skip_on=[filtered, later_shard], needs_files=("ci/lib/docker_images.py",))
 def openmm_samples_docker():
     """Run both samples with plugins/openmm/samples/run_docker and the plugin in this
-    tree: build/ and cpp/swig/ from the build, or in CI from the CI's tarball of the
+    tree: the staged package from the build, or in CI from the CI's tarball of the
     plugin's build and tests.
 
     Fails, saying what is missing, when the tree has no built plugin, and when the
     plugin the samples import is not the tree's: the dev image has none installed,
     and that is checked first, so a sample cannot pass on another one."""
     plugin = repo_dir / "plugins" / "openmm"
-    missing = [rel for rel in _PLUGIN_FILES if not (plugin / rel).is_file()]
+    series = os.environ.get("CUPO_OPENMM_VERSION", "8.6.1").rsplit(".", 1)[0]
+    package = plugin / "build" / f"openmm-{series}" / "package" / "python" / "nv_openmm_plugin"
+    missing = [rel for rel in _PLUGIN_FILES if not (package / rel).is_file()]
     if missing:
         raise proc.Fatal("no built plugin in %s: %s missing. Build it (openmm_build), "
                          "or unpack the CI's tarball of the plugin (unpack_openmm)"
-                         % (plugin, ", ".join(missing)))
-    # run_docker in samples/ mounts plugins/openmm and nothing above it, so cupo's
-    # libcupo.so in the root's build/ is out of the container's sight. The CUDA
-    # platform library looks for it in plugins/openmm/build/ too (its RUNPATH), as a
-    # source build has it, and a hard link puts it there without a copy.
-    libcupo = plugin / "build" / "libcupo.so"
-    if not libcupo.is_file():
-        cupo = repo_dir / "build" / "libcupo.so"
-        if not cupo.is_file():
-            raise proc.Fatal("no libcupo.so in %s or %s: build cupo, or unpack the cupo "
-                             "tarball (unpack_cupo)" % (libcupo.parent, cupo.parent))
-        # The library with its links, libcupo.so -> libcupo.so.<ABI> ->
-        # libcupo.so.<VERSION>: the loader asks for the second, the library's
-        # SONAME. Not the .debug file beside them.
-        for src in sorted(cupo.parent.glob("libcupo.so*")):
-            if src.name.endswith(".debug"):
-                continue
-            dst = libcupo.parent / src.name
-            if dst.is_symlink() or dst.exists():
-                dst.unlink()
-            if src.is_symlink():
-                os.symlink(os.readlink(src), dst)
-                continue
-            try:
-                os.link(src, dst)
-            except OSError:
-                shutil.copy2(src, dst)
+                         % (package, ", ".join(missing)))
     run_docker = str(_openmm_samples() / "run_docker")
     env = proc.env_with(PREBUILT_IMAGE=dev_image())
     if proc.rc([run_docker, "python3", "-c", "import nv_openmm_plugin"], env=env) == 0:

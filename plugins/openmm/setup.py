@@ -5,6 +5,7 @@
 Build the wheel with the same Python interpreter used to build the extension.
 The extension is deliberately built by CMake, not rebuilt by setuptools.
 """
+import json
 import os
 import posixpath
 import re
@@ -92,7 +93,8 @@ if __name__ == '__main__':
         'python/nv_openmm_plugin/notices/LICENSE-cupo.txt',
     ):
         if not (root/relative).is_file():
-            raise RuntimeError(f'Missing release payload {relative}; run run_build first')
+            raise RuntimeError(f'Missing release payload {relative}. After run_build, '
+                               'build the wheel in build/openmm-<series>/package.')
     # The cuPo runtime, one file under its SONAME: libcupo.so.<ABI>.
     runtime = sorted(p.name for p in (root/'python/nv_openmm_plugin/lib').glob('libcupo.so*'))
     if len(runtime) != 1:
@@ -103,5 +105,7 @@ if __name__ == '__main__':
         def has_ext_modules(self):
             return True
 
+    series = json.loads((root/'python/nv_openmm_plugin/runtime_build.json').read_text())['openmm_series']
     setup(distclass=BinaryDistribution, long_description=long_description(root),
+          options={'bdist_wheel': {'build_number': '1omm' + series.replace('.', '')}},
           long_description_content_type='text/markdown')

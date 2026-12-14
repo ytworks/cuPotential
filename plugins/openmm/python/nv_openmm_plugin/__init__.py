@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import sys
 from pathlib import Path
 
@@ -16,16 +17,41 @@ from ._cufft_jit import preload_cufft_jit_toolchain
 
 _NV = None  # the SWIG module, once loaded
 
-# The plugin libraries that ship WITH this package. Two layouts are supported:
-#   Wheel: lib/ subdirectory of the installed package (pip install)
-#   Source/tarball: <root>/build/cpp relative to <root>/python/nv_openmm_plugin
-# There is deliberately no way to point the package at some OTHER build: the Python
-# bindings and the plugin binaries are one artifact, and letting them be chosen
-# independently is what allowed two copies into a process at once.
 _PKG_DIR = Path(__file__).resolve().parent
-_WHEEL_LIB = _PKG_DIR / "lib"
-_SOURCE_LIB = _PKG_DIR.parent.parent / "build" / "cpp"
-_PLUGIN_DIR = _WHEEL_LIB if (_WHEEL_LIB / "libOpenMMNvidia.so").exists() else _SOURCE_LIB
+_PLUGIN_DIR = _PKG_DIR / "lib"
+
+
+def _binary_layout(mm, package):
+    """Select one matching API, CUDA library and SWIG wrapper before dlopen."""
+    series = ".".join(mm.version.short_version.split(".")[:2])
+    core = mm.Platform.getOpenMMVersion()
+    if ".".join(core.split(".")[:2]) != series:
+        raise RuntimeError(f"OpenMM Python {mm.version.short_version} and core {core} disagree")
+    root = package.parent.parent
+    build = root / "build"
+    variant = build / f"openmm-{series}"
+    # In-tree imports use the staged package for this OpenMM ABI. An installed
+    # package must always use its own binaries, even if the ABI check fails.
+    if (root / "cpp" / "swig" / "NvPlugin.i").is_file():
+        if variant.is_dir():
+            package = variant / "package" / "python" / "nv_openmm_plugin"
+        elif (build / "plugin_build.json").is_file():
+            # A standalone cmake -B build invocation has no packaging step.
+            return _checked_layout(build / "cpp", build / "cpp" / "swig",
+                                   build / "plugin_build.json", series)
+        else:
+            raise RuntimeError(f"Build the plugin for OpenMM {series} with plugins/openmm/run_build.")
+    return _checked_layout(package / "lib", package, package / "runtime_build.json", series)
+
+
+def _checked_layout(library, swig, metadata, series):
+    if not metadata.is_file():
+        raise RuntimeError(f"Missing {metadata}. Build the plugin for OpenMM {series} first.")
+    built = json.loads(metadata.read_text()).get("openmm_series")
+    if built != series:
+        raise RuntimeError(f"Plugin built for OpenMM {built or 'unknown'}, running {series}. "
+                           f"Install or rebuild the OpenMM {series} variant.")
+    return library, swig
 
 
 def _cuda_platform_dir(plugin_dir: Path) -> Path:
@@ -70,7 +96,7 @@ def _load():
     LangevinMiddleIntegrator (NvOpenMM::, flattened into the module by SWIG).
     """
 
-    global _NV
+    global _NV, _PLUGIN_DIR
 
     if _NV is not None:
         return _NV
@@ -80,6 +106,7 @@ def _load():
     # First, so a bad value fails every load rather than leaving a run unseeded.
     seed = _rng_seed.from_env()
     deterministic_forces = _deterministic_forces.from_env()
+    _PLUGIN_DIR, swig_dir = _binary_layout(mm, _PKG_DIR)
 
     # Before anything of ours is resident, so the first cuFFT plan cupo builds finds
     # the toolchain already loaded rather than dlopening for it. See above.
@@ -88,9 +115,7 @@ def _load():
     api_lib = _PLUGIN_DIR / "libOpenMMNvidia.so"
     if not api_lib.exists():
         raise RuntimeError(
-            f"libOpenMMNvidia.so not found at '{_PLUGIN_DIR}'. The plugin ships "
-            "with this package; build it (cmake --build <plugins/openmm/build>) "
-            "so the libraries sit alongside the Python package.")
+            f"libOpenMMNvidia.so not found at '{_PLUGIN_DIR}'. Rebuild the OpenMM plugin.")
     # Not for symbols any more -- the SWIG module below links them. This is a load
     # ORDER guarantee: libOpenMMNvidiaCUDA.so needs libOpenMMNvidia.so resident by
     # the time loadPluginsFromDirectory dlopens it, and its RUNPATH does not cover
@@ -100,11 +125,9 @@ def _load():
     # "Platform ... does not support all required kernels".
     ctypes.CDLL(str(api_lib), mode=ctypes.RTLD_GLOBAL)
 
-    # In the wheel layout the SWIG module sits in the package directory itself; in
-    # the dev/source layout it lives in the plugin's cpp/swig.
-    swig_dir = _PKG_DIR if (_PKG_DIR / "_nvplugin.so").exists() \
-        else _PKG_DIR.parent.parent / "cpp" / "swig"
-    if swig_dir.is_dir() and str(swig_dir) not in sys.path:
+    if not (swig_dir / "_nvplugin.so").is_file() or not (swig_dir / "nvplugin.py").is_file():
+        raise RuntimeError(f"Missing SWIG bindings in '{swig_dir}'. Rebuild the OpenMM plugin.")
+    if str(swig_dir) not in sys.path:
         sys.path.insert(0, str(swig_dir))
     import nvplugin
     from . import _force_cast, _units
@@ -117,7 +140,7 @@ def _load():
     # and a retry would see the previous attempt's entries as pre-existing.
     plugin_dir = _cuda_platform_dir(_PLUGIN_DIR)
     mm.Platform.loadPluginsFromDirectory(str(plugin_dir))
-    failed = [f for f in mm.Platform.getPluginLoadFailures() if str(_PKG_DIR) in f]
+    failed = [f for f in mm.Platform.getPluginLoadFailures() if str(plugin_dir) in f]
     if failed:
         raise RuntimeError(
             "the CUDA platform plugin in '%s' could not be loaded:\n  %s"
@@ -167,7 +190,9 @@ def LangevinMiddleIntegrator(temperature, friction, stepSize, comFrequency=100, 
 
     A drop-in for ``openmm.LangevinMiddleIntegrator`` -- pass it to
     ``openmm.Context``. Runs the same LangevinMiddle step as stock, in single or
-    mixed precision, with its own constraint code and random numbers. With
+    mixed precision, with counter-based random numbers. Systems needing CCMA
+    use OpenMM's CUDA solvers for all constraints. Other systems retain the
+    plugin's fused SETTLE/SHAKE path. With
     friction 0 its trajectories differ from stock's by float rounding, not bit
     for bit: by less than two stock runs whose starts differ by one float32
     rounding. With friction they sample the same ensemble
@@ -185,6 +210,8 @@ def LangevinMiddleIntegrator(temperature, friction, stepSize, comFrequency=100, 
     Accepts plain numbers or unit.Quantity (Kelvin, 1/ps, ps).
 
     Whole-step graph capture defaults on for supported single-GPU systems.
+    More than 1024 CCMA constraints require host convergence checks and
+    disable whole-step capture. Force graphs remain available.
     Set ``CUPO_PLUGIN_WHOLE_STEP_GRAPH=0`` before creating the Context to disable it.
     ``getWholeStepGraphCaptureCount()`` and ``getWholeStepGraphReplayCount()``
     report actual use. See the plugin README for the supported force set.
