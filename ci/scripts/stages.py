@@ -159,8 +159,8 @@ def unpack_cupo():
 
 @stage(where="host", skip_on=no_artifacts)
 def unpack_openmm():
-    """The plugin binaries and tests the openmm stages run: build/cpp/*.so, the SWIG
-    module, and tests/, from the CI's own tarball of the plugin's build and tests,
+    """The staged plugin package under build/openmm-<series>/ and its tests,
+    from the CI's own tarball of the plugin's build and tests,
     which the repository's settings name (test_tarballs). The source, wheel and conda tarballs
     are the shipped article, which the customer_env_* stages install in containers
     of their own.

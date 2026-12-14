@@ -48,9 +48,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-# The OpenMM release the files are downloaded from: the series the plugin is built
-# against. Tag 8.4.0 is commit 47684368dbbe4185d068be77d32a962059cfc37c; conda-forge's
-# openmm 8.4.0 installs these same two files.
+# Keep the same benchmark inputs across OpenMM builds. The download tag
+# 8.4.0 is commit 47684368dbbe4185d068be77d32a962059cfc37c.
 OPENMM_RELEASE = "8.4.0"
 URL = ("https://raw.githubusercontent.com/openmm/openmm/" + OPENMM_RELEASE
        + "/examples/benchmarks/{file}")

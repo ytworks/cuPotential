@@ -21,7 +21,7 @@ CCMA = {"dhfr_allbonds": "AllBonds", "dhfr_hangles": "HAngles"}
 MATCH = ("gpu_uuid", "graphics_clock_mhz", "memory_clock_mhz", "driver_version",
          "cuda_version", "warmup_steps", "production_steps", "npt_box_safety",
          "stock_deterministic_forces", "cuda_graph", "whole_step_graph_requested",
-         "whole_step_batch_requested", "integrator_graph", "bonded_schedule")
+         "whole_step_batch_requested", "integrator_graph", "bonded_schedule", "clear_parallel")
 
 
 def measurements(root, systems, ensemble, precision):
@@ -95,10 +95,10 @@ def main(argv=None):
         if name in base:
             reference = base[name][0]
             baseline = f"{reference:.2f}"
-            loss = (reference - plugin) / reference
-            status = "FAIL" if loss > 0.10 else "WARN" if loss > 0.05 else "OK"
+            delta = (plugin - reference) / reference
+            status = "FAIL" if delta < -0.10 else "WARN" if delta < -0.05 else "OK"
             failed |= status == "FAIL"
-            change = f"{-loss:+.2%} {status}"
+            change = f"{delta:+.2%} {status}"
         print(f"{name:20} {baseline:>9} {plugin:10.2f} {stock:9.2f} {speedup:9.2f}x   {change}")
     return int(failed)
 

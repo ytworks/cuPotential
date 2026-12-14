@@ -146,19 +146,10 @@ def _assert_gpu_exclusive():
 
 @pytest.fixture(scope="session")
 def plugin_dir():
-    """Ensure the NvidiaForce plugin is loaded; return its directory.
-
-    There is no --plugin-dir any more: nv_openmm_plugin loads the libraries that
-    ship with it, so the tests exercise the build that sits alongside the Python
-    package (plugins/openmm/build/cpp) and cannot be pointed at a second
-    one. Kept as a fixture so tests have an explicit "plugin is up" dependency.
-    """
-    # Importing loads the libraries and registers the CUDA kernels. This fixture
-    # gives tests an explicit "the plugin stack is available" dependency to declare.
-    # The module is on the path already: the tree's (above), or the installed one.
+    """Load the selected build and surface any ABI or registration error."""
     import nv_openmm_plugin
-    return Path(getattr(nv_openmm_plugin, "_PLUGIN_DIR",
-                        Path(nv_openmm_plugin.__file__).resolve().parent))
+    nv_openmm_plugin._load()
+    return Path(nv_openmm_plugin._PLUGIN_DIR)
 
 
 def replace_nonbonded(system, npt_box_safety_factor=1.0, method=None):

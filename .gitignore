@@ -1,0 +1,7 @@
+# Local builds, benchmark runs and test caches
+/build/
+/logs/
+/plugins/openmm/build/
+/.tmp/
+__pycache__/
+.pytest_cache/
