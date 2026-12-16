@@ -12,6 +12,7 @@ import random
 
 import pytest
 
+from conftest import minimize_water
 from mem_tracker import MemoryTracker
 
 
@@ -67,7 +68,7 @@ def test_plugin_context_does_not_leak(plugin_dir, graph, barostat_bar,
             ctx = mm.Context(system, integ, platform, props)
             ctx.setPositions(positions)
             if minimize:
-                mm.LocalEnergyMinimizer.minimize(ctx, maxIterations=50)
+                minimize_water(ctx, 50)
             integ.step(steps)
             del ctx, integ
             mt.tick()

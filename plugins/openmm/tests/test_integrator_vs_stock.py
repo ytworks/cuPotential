@@ -42,7 +42,7 @@ import openmm as mm
 import openmm.app as app
 from openmm import unit
 
-from conftest import record_observed, replace_nonbonded
+from conftest import minimize_water, record_observed, replace_nonbonded
 
 TEMPERATURE = 300.0          # K
 FRICTION = 1.0               # 1/ps, for the statistical tests
@@ -152,7 +152,10 @@ def _prepared(name, **system_options):
     context = mm.Context(system, integrator, mm.Platform.getPlatformByName("CUDA"),
                          {"Precision": "mixed"})
     context.setPositions(positions)
-    mm.LocalEnergyMinimizer.minimize(context, 10.0, 500)
+    if name == "water":
+        minimize_water(context, 500)
+    else:
+        mm.LocalEnergyMinimizer.minimize(context, 10.0, 500)
     context.setVelocitiesToTemperature(TEMPERATURE, 3301)
     integrator.step(2000 if name == "water" else 500)
     context.applyConstraints(1e-10)

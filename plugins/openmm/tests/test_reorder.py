@@ -54,7 +54,7 @@ import openmm as mm
 import openmm.unit as unit
 import openmm.app as app
 
-from conftest import record_observed
+from conftest import minimize_water, record_observed
 
 KJ = unit.kilojoule_per_mole
 NM = unit.nanometer
@@ -279,7 +279,7 @@ def test_first_evaluation_after_reorder(request, plugin_dir, capfd, graph, trigg
     """
     os.environ["CUPO_PLUGIN_GRAPH_TRACE"] = "1"
     pctx, pi, _, _force = _plugin_context(graph=graph)
-    mm.LocalEnergyMinimizer.minimize(pctx, maxIterations=200)
+    minimize_water(pctx, 200)
     pi.step(60)
     modes = ((False, True), (True, False), (True, True))
     for energy, forces in modes:
@@ -354,7 +354,7 @@ def test_inert_cutoff_force_triggers_a_reorder(plugin_dir, capfd):
     """
     os.environ["CUPO_PLUGIN_GRAPH_TRACE"] = "1"
     pctx, pi, _, _force = _plugin_context()
-    mm.LocalEnergyMinimizer.minimize(pctx, maxIterations=200)
+    minimize_water(pctx, 200)
     capfd.readouterr()
     pi.step(_REORDER_PERIOD + 60)
     err = capfd.readouterr().err
@@ -370,7 +370,7 @@ def test_no_reorder_without_a_cutoff_force(plugin_dir, capfd):
     firing unconditionally."""
     os.environ["CUPO_PLUGIN_GRAPH_TRACE"] = "1"
     pctx, pi, _, _force = _plugin_context(inert_cutoff=False)
-    mm.LocalEnergyMinimizer.minimize(pctx, maxIterations=200)
+    minimize_water(pctx, 200)
     capfd.readouterr()
     pi.step(_REORDER_PERIOD + 60)
     err = capfd.readouterr().err
@@ -395,7 +395,7 @@ def test_forces_survive_a_reorder(request, plugin_dir, capfd, graph):
     """
     os.environ["CUPO_PLUGIN_GRAPH_TRACE"] = "1"
     pctx, pi, _, _force = _plugin_context(graph=graph)
-    mm.LocalEnergyMinimizer.minimize(pctx, maxIterations=200)
+    minimize_water(pctx, 200)
     pi.step(60)                       # warm up (and capture, when graph=True)
     # There is one graph per (energy, forces) combination, so warming up has to
     # cover every combination the measured window below uses -- stepping alone
@@ -468,7 +468,7 @@ def test_exclusions_survive_a_reorder(request, plugin_dir, capfd):
     """
     os.environ["CUPO_PLUGIN_GRAPH_TRACE"] = "1"
     pctx, pi, _, _force = _plugin_context()
-    mm.LocalEnergyMinimizer.minimize(pctx, maxIterations=200)
+    minimize_water(pctx, 200)
     pi.step(60)
     capfd.readouterr()
 
@@ -519,7 +519,7 @@ def test_an_update_survives_a_reorder(request, plugin_dir, capfd):
     os.environ["CUPO_PLUGIN_CUDA_GRAPH"] = "1"
     os.environ["CUPO_PLUGIN_GRAPH_TRACE"] = "1"
     pctx, pi, _, force = _plugin_context()
-    mm.LocalEnergyMinimizer.minimize(pctx, maxIterations=200)
+    minimize_water(pctx, 200)
     pi.step(60)
     _scale_charges(force, 0.5)
     force.updateParametersInContext(pctx)
@@ -563,7 +563,7 @@ def test_nonuniform_update_survives_reorder(request, plugin_dir, capfd, graph):
     """
     os.environ["CUPO_PLUGIN_GRAPH_TRACE"] = "1"
     pctx, pi, _, force = _plugin_context(graph=graph)
-    mm.LocalEnergyMinimizer.minimize(pctx, maxIterations=200)
+    minimize_water(pctx, 200)
     pi.step(60)
     for _ in range(3):
         _outputs(pctx, True, True)

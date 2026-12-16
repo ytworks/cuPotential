@@ -152,6 +152,30 @@ def plugin_dir():
     return Path(nv_openmm_plugin._PLUGIN_DIR)
 
 
+def minimize_water(context, max_iterations):
+    """Relax the TIP3P test box, then project to the MD constraint tolerance.
+
+    OpenMM 8.6 stiffens restraint springs between minimization passes. With
+    these freshly solvated boxes, a trial step can overflow the GPU gradient
+    and trigger a CPU retry, where CUDA-only forces are unavailable. Limit
+    spring stiffness during preparation only. Keep the plugin force active
+    throughout and propagate all minimizer errors.
+    """
+    import openmm as mm
+
+    integrator = context.getIntegrator()
+    tolerance = integrator.getConstraintTolerance()
+    if mm.version.short_version.startswith("8.6."):
+        try:
+            integrator.setConstraintTolerance(1e-3)
+            mm.LocalEnergyMinimizer.minimize(context, maxIterations=max_iterations)
+        finally:
+            integrator.setConstraintTolerance(tolerance)
+        context.applyConstraints(tolerance)
+    else:
+        mm.LocalEnergyMinimizer.minimize(context, maxIterations=max_iterations)
+
+
 def replace_nonbonded(system, npt_box_safety_factor=1.0, method=None):
     """Swap a System's single NonbondedForce for an NvNonbondedForce, in place.
 

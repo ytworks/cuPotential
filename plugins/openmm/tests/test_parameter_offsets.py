@@ -31,7 +31,7 @@ import openmm as mm
 import openmm.app as app
 import openmm.unit as unit
 
-from conftest import record_observed
+from conftest import minimize_water, record_observed
 
 NM = unit.nanometer
 KJ = unit.kilojoule_per_mole
@@ -314,7 +314,7 @@ def test_offsets_survive_a_reorder(worst, plugin_dir, monkeypatch, capfd):
     plugin.setPositions(positions)
     plugin.setVelocitiesToTemperature(300 * unit.kelvin, 1)
     capfd.readouterr()
-    mm.LocalEnergyMinimizer.minimize(plugin, maxIterations=100)
+    minimize_water(plugin, 100)
     plugin.setParameter("lambda", 0.3)
     integ.step(80)
     trace = capfd.readouterr().err

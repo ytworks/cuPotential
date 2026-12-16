@@ -80,6 +80,26 @@ For systems using the multi-block CCMA solver, repeated integrations from
 the same checkpoint may differ slightly, as with stock OpenMM on CUDA.
 The checkpoint preserves the integrator's random seed and step counter.
 
+### Preparing constrained systems
+
+OpenMM 8.6 can retry a minimization step on the CPU when the CUDA gradient
+overflows. A system containing CUDA-only plugin forces cannot create that
+CPU context. For difficult starting structures, relax the original OpenMM
+system before converting the forces. For freshly solvated TIP3P boxes the
+GPU tests use a less stiff restraint during minimization, then restore the
+original tolerance and project the coordinates before dynamics.
+
+```python
+integrator = context.getIntegrator()
+tol = integrator.getConstraintTolerance()
+try:
+    integrator.setConstraintTolerance(1e-3)
+    openmm.LocalEnergyMinimizer.minimize(context, maxIterations=200)
+finally:
+    integrator.setConstraintTolerance(tol)
+context.applyConstraints(tol)
+```
+
 See [GPU validation](tests/README.md#gpu-validation) for correctness and
 performance checks. The chart above shows the original 8.4.0 benchmarks.
 

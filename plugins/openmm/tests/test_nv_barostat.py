@@ -30,7 +30,7 @@ import pytest
 import openmm as mm
 import openmm.unit as unit
 
-from conftest import replace_nonbonded
+from conftest import minimize_water, replace_nonbonded
 from test_npt import _build_water, _restore_cuda_graph_env, NM, KJ, CUTOFF  # noqa: F401
 
 SAFETY = 1.35
@@ -134,7 +134,7 @@ def test_scaling_preserves_molecular_geometry_and_scales_centroids(plugin_dir):
     a direct measurement of the kernel rather than of a whole step.
     """
     ctx, integ, system = _nv_context(frequency=1, seed=31337, frozen=True)
-    mm.LocalEnergyMinimizer.minimize(ctx, maxIterations=100)
+    minimize_water(ctx, 100)
     mols = _molecule_table(ctx)
 
     # Step until a move is accepted, which the box length reveals.
@@ -175,7 +175,7 @@ def test_scaling_accuracy_against_float64_reference(plugin_dir):
     one of the two size classes.
     """
     ctx, integ, system = _nv_context(frequency=1, seed=4711, frozen=True)
-    mm.LocalEnergyMinimizer.minimize(ctx, maxIterations=100)
+    minimize_water(ctx, 100)
     mols = _molecule_table(ctx)
 
     before, L0 = _positions(ctx), _boxL(ctx)
@@ -227,7 +227,7 @@ def test_molecule_size_classes_are_both_exercised(plugin_dir):
     ctx = mm.Context(system, integ, mm.Platform.getPlatformByName("CUDA"),
                      {"Precision": "mixed"})
     ctx.setPositions(pos * NM)
-    mm.LocalEnergyMinimizer.minimize(ctx, maxIterations=100)
+    minimize_water(ctx, 100)
 
     mols = _molecule_table(ctx)
     sizes = sorted((len(m) for m in mols), reverse=True)
@@ -267,7 +267,7 @@ def test_equilibrium_density_matches_stock_barostat(plugin_dir):
     samples = {}
     for name, factory in (("nv", _nv_context), ("stock", _stock_barostat_context)):
         ctx, integ, _ = factory(frequency=20, seed=2468, dt_ps=0.002)
-        mm.LocalEnergyMinimizer.minimize(ctx, maxIterations=200)
+        minimize_water(ctx, 200)
         integ.step(2000)                      # equilibrate
         L = []
         for _ in range(40):
@@ -292,10 +292,16 @@ def test_same_seed_reproduces_the_same_trajectory(plugin_dir):
     The plugin is deterministic by design, and the barostat must not be the thing
     that breaks it.
     """
+    # The GPU minimizer can take different search paths. Both seeded runs
+    # must start from the same coordinates to isolate the barostat RNG.
+    prep, prep_integrator, _ = _nv_context(frequency=10, seed=13579, dt_ps=0.002)
+    minimize_water(prep, 100)
+    positions = _positions(prep)
+    del prep, prep_integrator
     trace = []
     for _ in range(2):
         ctx, integ, _ = _nv_context(frequency=10, seed=13579, dt_ps=0.002)
-        mm.LocalEnergyMinimizer.minimize(ctx, maxIterations=100)
+        ctx.setPositions(positions * NM)
         run = []
         for _ in range(10):
             integ.step(20)
