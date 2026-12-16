@@ -39,6 +39,11 @@ path in all 42 candidate runs. Each HBonds run had 3 captures and 5,930
 replays. AllBonds and HAngles exceeded the 1,024-constraint limit and had
 zero whole-step captures and replays. The original build omitted counters.
 
+On SM 120, `cuobjdump --dump-resource-usage` reported the same register,
+stack and local memory usage for the fused Langevin kernels across all
+three builds. All eight float and float-float variants used zero stack and
+local bytes.
+
 ## Reproduction
 
 The [57 paired measurements](blackwell-sm120.csv) come from
