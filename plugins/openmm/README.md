@@ -76,6 +76,10 @@ Separate nonbonded graphs remain available. The integrator's
 `getWholeStepGraphCaptureCount()` and `getWholeStepGraphReplayCount()`
 report actual use.
 
+For systems using the multi-block CCMA solver, repeated integrations from
+the same checkpoint may differ slightly, as with stock OpenMM on CUDA.
+The checkpoint preserves the integrator's random seed and step counter.
+
 See [GPU validation](tests/README.md#gpu-validation) for correctness and
 performance checks. The chart above shows the original 8.4.0 benchmarks.
 

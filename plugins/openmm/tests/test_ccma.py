@@ -11,7 +11,7 @@ import pytest
 from conftest import record_observed
 from test_barostat_checkpoint import _system as _npt_system
 from test_fused_integrator import system_for
-from test_integrator_checkpoint import _advance, _assert_equal, _environment, _snapshot
+from test_integrator_checkpoint import _advance, _assert_equal, _environment, _rng_offset, _snapshot
 from test_integrator_vs_stock import (
     CONSTRAINT_TOL, _constraints, _context, _errors, _masses,
     _plugin_integrator, _prepared, _stock_integrator, _stock_reference, _trajectory,
@@ -65,7 +65,7 @@ def _assert_constraints(request, constraints, x, precision, tol, label):
         half_ulp = 0.5 * np.spacing(np.abs(x).astype(np.float32)).astype(np.float64)
         limit += np.linalg.norm(half_ulp[i] + half_ulp[j], axis=1) / d
     peak = np.argmax(deviation)
-    record_observed(request, f"{label} raw constraint deviation (target {tol:g})",
+    record_observed(request, f"{label} bond error (target {tol:g})",
                     limit[peak], deviation[peak])
     worst = np.argmax(deviation - limit)
     assert deviation[worst] <= limit[worst], (
@@ -84,6 +84,29 @@ def _assert_graph(integrator, expected, before=(0, 0)):
         assert captures > before[0] and replays > before[1]
     else:
         assert (captures, replays) == (0, 0)
+
+
+def _assert_trajectory(expected, observed, count, precision):
+    """Compare states *after* stepping. Checkpoint restoration itself is exact."""
+    if count <= 1024:
+        _assert_equal(expected, observed)
+        return
+    # Above 1024, even stock CUDA LangevinMiddle can take a different number
+    # of CCMA iterations from the identical state. Check absolute errors on
+    # this short chain trajectory, keeping the time and step number exact.
+    # Single precision rounds x at each commit. Velocity updates scale the
+    # displacement correction by 1/dt. Allow 10x the one-step position budget
+    # over the 80 steps following restart.
+    single = precision == "single"
+    x_tol, v_tol = (5e-6, 5e-4) if single else (1e-8, 5e-6)
+    for a, b in zip(expected, observed, strict=True):
+        assert all(np.isfinite(value).all() for value in (*a, *b))
+        np.testing.assert_allclose(a[0], b[0], rtol=0, atol=x_tol)
+        np.testing.assert_allclose(a[1], b[1], rtol=0, atol=v_tol)
+        # The only force is -k*x (k <= 4.25), evaluated in float32.
+        np.testing.assert_allclose(a[2], b[2], rtol=0, atol=4.25*x_tol + 1e-6)
+        np.testing.assert_allclose(a[3:5], b[3:5], rtol=2e-6 if single else 2e-8, atol=0)
+        assert a[5:] == b[5:]
 
 
 @pytest.mark.parametrize("precision,compute", [
@@ -131,24 +154,30 @@ def test_ccma_solver_boundary(request, monkeypatch, plugin_dir, count, combined,
         integ.setComFrequency(7)
         context.setParameter("k", 4.25)
         context.setStepCount(10003)
+        saved = _snapshot(context)
         checkpoint = context.createCheckpoint()
         resumed = _advance(context, integ)
         assert resumed[-1][6] == 10003 + 80
         assert resumed[-1][5] == pytest.approx(73*.001 + 80*.0015, abs=1e-12)
         context.loadCheckpoint(checkpoint)
+        _assert_equal([saved], [_snapshot(context)])
+        restored = context.createCheckpoint()
+        assert restored[_rng_offset(restored):] == checkpoint[_rng_offset(checkpoint):]
         # Counters span the whole Context. Verify a new capture after restart.
         before = _graph_counts(integ)
-        _assert_equal(resumed, _advance(context, integ))
+        repeated = _advance(context, integ)
+        _assert_trajectory(resumed, repeated, count, precision)
         _assert_graph(integ, expect_graph, before)
         for state in (first, warm):
             _assert_constraints(request, constraints, state[0], precision, CONSTRAINT_TOL,
                                 f"{path} {state[6]}")
-        for state in resumed:
-            _assert_constraints(request, constraints, state[0], precision, 1e-6,
-                                f"{path} {state[6]}")
+        for label, states in (("run", resumed), ("restart", repeated)):
+            for state in states:
+                _assert_constraints(request, constraints, state[0], precision, 1e-6,
+                                    f"{path} {label} {state[6]}")
         return [first, warm, *resumed]
 
-    _assert_equal(run("eager"), run("whole-batch"))
+    _assert_trajectory(run("eager"), run("whole-batch"), count, precision)
 
 
 @pytest.mark.parametrize("precision", ["single", "mixed"])

@@ -62,6 +62,14 @@ HBonds, 2,523 with AllBonds and 3,072 with HAngles on both supported releases.
 Expect zero whole-step captures for the last two cases. The smaller chain
 tests verify graph capture and replay through 1,024 CCMA constraints.
 
+The boundary tests require exact restoration of the checkpoint, including
+the Philox state. After stepping, they require bitwise agreement through
+1,024 CCMA constraints. Beyond that boundary, repeated stock CUDA trajectories
+can differ slightly from the same checkpoint. The 1,025-constraint test checks
+positions, velocities, forces and energies numerically, checks the time and
+step count exactly, and checks every bond in both runs against the original
+constraint tolerance plus any final coordinate rounding.
+
 ### Measure throughput
 
 From a Git checkout with the original `fbfc4cb` commit available, run
