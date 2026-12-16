@@ -72,6 +72,9 @@ constraint tolerance plus any final coordinate rounding.
 
 ### Measure throughput
 
+See the [RTX PRO 6000 Blackwell measurements](../docs/blackwell-sm120.md)
+for the 8.4.0 baseline, both new builds and the individual trials.
+
 From a Git checkout with the original `fbfc4cb` commit available, run
 
 ```bash
