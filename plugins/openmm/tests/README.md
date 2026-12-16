@@ -91,7 +91,10 @@ chart is absent from this checkout. A loss above 5% produces a warning.
 A loss above 10% fails the comparison (exit 1). Missing, unlocked or
 incompatible results fail validation (exit 2). The DHFR AllBonds and HAngles
 rows report speedup relative to the matching stock OpenMM since the original
-plugin could not integrate those systems. These thresholds are local regression
+plugin could not integrate those systems. The comparison checks finite final
+energies for both CCMA trajectories. It verifies that the candidate replays
+whole-step graphs on HBonds when requested and never captures them for the
+two large DHFR CCMA systems. These thresholds are local regression
 targets. The published chart uses the original OpenMM 8.4.0 setup.
 
 To recheck existing measurements, substitute the printed directory for

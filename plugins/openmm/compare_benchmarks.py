@@ -24,7 +24,24 @@ MATCH = ("gpu_uuid", "graphics_clock_mhz", "memory_clock_mhz", "driver_version",
          "whole_step_batch_requested", "integrator_graph", "bonded_schedule", "clear_parallel")
 
 
-def measurements(root, systems, ensemble, precision):
+def check_candidate(name, cell, cfg):
+    """Check the actual integration path as well as the throughput."""
+    graph = cell["whole_step_graph"]
+    captured, replayed = graph["captures"], graph["replays"]
+    if name in CCMA:
+        if cell["fixture"]["constraints"] != CCMA[name]:
+            raise ValueError(f"wrong constraint mode for {name}")
+        for engine in ("plugin", "stock"):
+            if not math.isfinite(cell["validation"][f"{engine}_final_energy_kj_mol"]):
+                raise ValueError(f"nonfinite {engine} energy for {name}")
+    if cfg["whole_step_graph_requested"] and name in HBONDS:
+        if captured <= 0 or replayed <= 0:
+            raise ValueError(f"missing whole-step graph replay for {name}")
+    elif captured != 0 or replayed != 0:
+        raise ValueError(f"unexpected whole-step graph for {name}")
+
+
+def measurements(root, systems, ensemble, precision, *, candidate=False):
     """Require comparable runs, including when results span benchmark groups."""
     samples = {name: [] for name in systems}
     settings = set()
@@ -46,8 +63,9 @@ def measurements(root, systems, ensemble, precision):
             versions.add(cfg["openmm_version"])
             for name in selected:
                 cell = cells[name]
-                if name in CCMA and cell["fixture"]["constraints"] != CCMA[name]:
-                    raise ValueError(f"{path}: wrong constraint mode for {name}")
+                # The published 8.4.0 baseline lacks the graph counters.
+                if candidate:
+                    check_candidate(name, cell, cfg)
                 values = (cell["plugin_ns_per_day"], cell["stock_ns_per_day"],
                           cell["speedup_step"])
                 if not all(math.isfinite(x) and x > 0 for x in values):
@@ -80,7 +98,8 @@ def main(argv=None):
         parser.error("select at least one HBonds system for comparison")
     try:
         before, old, base = measurements(args.baseline, original, args.ensemble, args.precision)
-        after, new, candidate = measurements(args.candidate, args.systems, args.ensemble, args.precision)
+        after, new, candidate = measurements(args.candidate, args.systems, args.ensemble,
+                                             args.precision, candidate=True)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         parser.error(f"cannot compare measurements: {exc}")
     different = [key for key, a, b in zip(MATCH, old, new) if a != b]
