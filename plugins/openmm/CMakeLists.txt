@@ -140,5 +140,28 @@ if(OPENMM_BUILD_DIR)
 endif()
 list(REMOVE_DUPLICATES OPENMM_EXTRA_INCLUDE_DIRS)
 
+# libOpenMM.so has no ABI version in its SONAME. Probe the library we actually
+# link, including for standalone CMake builds outside the Docker image.
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/openmm_version.cpp" [=[
+#include "openmm/Platform.h"
+#include <iostream>
+int main() { std::cout << OpenMM::Platform::getOpenMMVersion(); }
+]=])
+try_run(_version_status _version_built "${CMAKE_CURRENT_BINARY_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}/openmm_version.cpp"
+    CMAKE_FLAGS "-DINCLUDE_DIRECTORIES:STRING=${OPENMM_INCLUDE_DIR};${OPENMM_EXTRA_INCLUDE_DIRS}"
+    LINK_LIBRARIES "${OPENMM_CORE_LIBRARY}"
+    COMPILE_OUTPUT_VARIABLE _version_log
+    RUN_OUTPUT_VARIABLE _version_output)
+if(NOT _version_built OR NOT _version_status STREQUAL "0"
+   OR NOT _version_output MATCHES "^(8[.][46])([.]|$)")
+    message(FATAL_ERROR "Expected OpenMM 8.4.x or 8.6.x, got '${_version_output}'. ${_version_log}")
+endif()
+set(NV_OPENMM_SERIES "${CMAKE_MATCH_1}")
+if(DEFINED NV_OPENMM_EXPECTED_VERSION AND NOT _version_output VERSION_EQUAL NV_OPENMM_EXPECTED_VERSION)
+    message(FATAL_ERROR "Requested OpenMM ${NV_OPENMM_EXPECTED_VERSION}, linked ${_version_output}")
+endif()
+message(STATUS "OpenMM ${_version_output} (ABI ${NV_OPENMM_SERIES})")
+
 set(OPENMM_BUILD_CUDA_LIB ON CACHE BOOL "Build CUDA implementation" FORCE)
 add_subdirectory(cpp)

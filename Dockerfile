@@ -67,8 +67,8 @@ RUN MATHDX_VERSION=26.06.1 && \
     test -f /opt/nvidia/mathdx/26.06/example/cufftdx/lto_helper/cufftdx_cufft_lto_helper.cpp
 ENV MATHDX_ROOT=/opt/nvidia/mathdx/26.06
 
-# OpenMM with its CUDA platform, from conda-forge. Pinned, because the plugin is
-# built and supported against one OpenMM series, and OpenMM's CUDA build has to
+# OpenMM with its CUDA platform, from conda-forge. Each plugin binary targets
+# one OpenMM series, and OpenMM's CUDA build has to
 # match the CUDA in .cuda-version, which the base image uses too. OpenMM compiles
 # its kernels with the environment's nvrtc, and a driver older than that nvrtc
 # rejects the PTX with CUDA_ERROR_UNSUPPORTED_PTX_VERSION. The base image's compat
@@ -79,7 +79,10 @@ RUN ARCH=$(uname -m | sed 's/x86_64/64/') && \
         | tar -xvj -C /usr/local bin/micromamba
 # swig from conda-forge (4.3+) — must match the SWIG runtime ABI used to build
 # OpenMM's _openmm.so (swig_runtime_data5); apt's swig 4.2 produces runtime_data4.
-RUN micromamba create -y -p /opt/openmm -c conda-forge openmm=8.4.0 python=3.12 cuda-version=${CUDA_VERSION%.*} swig conda-build
+ARG OPENMM_VERSION=8.6.1
+RUN case "$OPENMM_VERSION" in 8.4.0|8.6.1) ;; *) echo "Unsupported OpenMM $OPENMM_VERSION" >&2; exit 1 ;; esac && \
+    micromamba create -y -p /opt/openmm -c conda-forge "openmm==${OPENMM_VERSION}" python=3.12 cuda-version=${CUDA_VERSION%.*} swig conda-build
+ENV CUPO_OPENMM_VERSION=${OPENMM_VERSION}
 # Allow non-root users to install additional conda packages into the prefix.
 RUN chmod -R a+w /opt/openmm/conda-meta && chmod a+w /opt/openmm/lib/python3.12/site-packages
 ENV OPENMM_PLUGIN_DIR=/opt/openmm/lib/plugins

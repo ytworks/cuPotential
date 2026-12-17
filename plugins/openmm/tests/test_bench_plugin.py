@@ -22,6 +22,7 @@ Systems:
   - bace (~70k atoms, protein; long-range CYS160-CYS364 disulfide exclusions)
   - tyk2 (~49k atoms, protein)
   - dhfr (~24k atoms, protein)
+  - dhfr_allbonds / dhfr_hangles (DHFR with coupled constraints)
   - dhfr_tip4p (~29k particles, same protein in TIP4P-Ew; water virtual sites)
   - tyk2_rbfe_dodec / tyk2_abfe_dodec: vendored ligand systems in dodecahedral
     boxes at their documented staged midpoint windows (see
@@ -136,10 +137,10 @@ _SYSTEM_FORCEFIELD = {
 
 
 def _build_system(topology, cutoff_nm=CUTOFF_NM, forcefield=FORCEFIELD,
-                  apply_hmr=APPLY_HMR):
+                  apply_hmr=APPLY_HMR, constraints=app.HBonds):
     """Assign forces to a topology via an OpenMM ForceField.
 
-    PME nonbonded, HBond constraints + rigid water, and HMR (via hydrogenMass)
+    PME nonbonded, constraints (HBonds by default) + rigid water, and HMR (via hydrogenMass)
     for the 4 fs step -- one HMR mechanism for every system. Without HMR the fast
     H-heavy angle librations go unstable at 4 fs and the towerplate cell matrix
     overflows.
@@ -155,7 +156,7 @@ def _build_system(topology, cutoff_nm=CUTOFF_NM, forcefield=FORCEFIELD,
         topology,
         nonbondedMethod=app.PME,
         nonbondedCutoff=cutoff_nm * unit.nanometers,
-        constraints=app.HBonds,
+        constraints=constraints,
         rigidWater=True,
         hydrogenMass=(_HYDROGEN_MASS if apply_hmr else None),
         residueTemplates=template_pins(topology),
@@ -212,23 +213,17 @@ def _golden_out_dir(group: str) -> Path:
     if "GOLDEN_OUTPUT_DIR" in os.environ:
         return Path(os.environ["GOLDEN_OUTPUT_DIR"]) / golden_runs.group_artifact_dir(group)
     if not _HAS_GOLDENS:
-        return _PLUGIN_DIR / "build" / "bench-results" / golden_runs.group_artifact_dir(group)
+        return (_PLUGIN_DIR / "build" / "bench-results" / f"openmm-{_openmm_version()}"
+                / golden_runs.group_artifact_dir(group))
     return _golden_ref_dir(group)
 
 def _run_id() -> str:
     """What this run calls itself among the runs of its golden.
 
-    The CI job id, so a number in a committed golden leads back to the log that
-    produced it. Outside CI there is no job id, so the machine names the directory
-    instead: a developer's runs land beside the committed ones, under their own
-    hostname, where `git status` shows them and they can be looked at, kept or
-    thrown away. Re-running on the same machine replaces that machine's directory
-    rather than piling up a new one each time.
-
-    A function rather than a module constant because the machine name is resolved
-    by _node_name(), which is defined further down.
+    Keep repeated ./run_test measurements separate for local comparisons. Direct
+    pytest runs without an explicit run id still use the machine name.
     """
-    return os.environ.get("CI_JOB_ID") or _node_name()
+    return os.environ.get("CI_JOB_ID") or os.environ.get("CUPO_RUN_ID") or _node_name()
 
 
 def _sanitize_gpu_dir(name: str) -> str:
@@ -982,7 +977,7 @@ def _current_baseline(measured: dict) -> dict:
     baseline["speedup_force_and_energy"] = _sig(
         measured["speedup_force_and_energy"])
     baseline["speedup_energy"] = _sig(measured["speedup_energy"])
-    for key in ("fixture", "validation"):
+    for key in ("fixture", "validation", "whole_step_graph"):
         if key in measured:
             baseline[key] = measured[key]
     return baseline
@@ -1000,9 +995,10 @@ def _current_baseline(measured: dict) -> dict:
 from data.datasets import available_datasets  # noqa: E402
 from data.tyk2_alchemical import SYSTEM_NAMES as _ALCHEMICAL_NAMES  # noqa: E402
 
+_CCMA_CONSTRAINTS = {"dhfr_allbonds": app.AllBonds, "dhfr_hangles": app.HAngles}
 _SYSTEM_GROUPS = {
     "main": ["cellulose", "water_100k", "apoa1", "apoa1_ljpme", "tyk2", "dhfr",
-             "dhfr_tip4p"] + list(_ALCHEMICAL_NAMES),
+             "dhfr_tip4p", *_CCMA_CONSTRAINTS] + list(_ALCHEMICAL_NAMES),
     # bace in three cell shapes: the cubic cell (data/bace, no suffix) and its
     # re-solvated rhombic dodecahedron and truncated octahedron of the same width:
     # the orthorhombic versus triclinic
@@ -1035,6 +1031,8 @@ if _BENCH_GROUP is not None and _BENCH_GROUP not in _SYSTEM_GROUPS:
 _LJPME_SYSTEMS = {"apoa1_ljpme": "apoa1"}
 _ON_DISK = set(available_datasets()) | set(_ALCHEMICAL_NAMES)
 _ON_DISK.update(name for name, source in _LJPME_SYSTEMS.items() if source in _ON_DISK)
+if "dhfr" in _ON_DISK:
+    _ON_DISK.update(_CCMA_CONSTRAINTS)
 _SYSTEMS = [s for g, systems in _SYSTEM_GROUPS.items()
             if _BENCH_GROUP in (None, g) for s in systems if s in _ON_DISK]
 _ALCHEMICAL_SYSTEMS = frozenset(_ALCHEMICAL_NAMES)
@@ -1075,10 +1073,11 @@ def _load_system(name: str):
         return dataset.create_system(), dataset.positions*unit.nanometer
     from data.datasets import load_dataset
 
-    dataset_name = _LJPME_SYSTEMS.get(name, name)
+    dataset_name = "dhfr" if name in _CCMA_CONSTRAINTS else _LJPME_SYSTEMS.get(name, name)
     dataset = load_dataset(dataset_name)
     forcefield = _SYSTEM_FORCEFIELD.get(dataset_name, FORCEFIELD)
-    system = _build_system(dataset.topology, forcefield=forcefield)
+    system = _build_system(dataset.topology, forcefield=forcefield,
+                           constraints=_CCMA_CONSTRAINTS.get(name, app.HBonds))
     if name in _LJPME_SYSTEMS:
         for force in system.getForces():
             if isinstance(force, mm.NonbondedForce):
@@ -1107,7 +1106,7 @@ def ensemble(request):
 
 
 # When True, the plugin path uses the Nvidia LangevinMiddle integrator (its own
-# SETTLE/SHAKE + fused periodic CoM removal + whole-step CUDA graph) instead of
+# SETTLE/SHAKE or coupled constraints + periodic CoM removal + CUDA graph when eligible) instead of
 # stock LangevinMiddle. On by default, so both the pytest golden suite and the CLI
 # (via --nv-integrator, also default on) measure the plugin under the nv
 # integrator; golden/nvt.json therefore holds nv-integrator numbers. The CLI
@@ -1115,13 +1114,13 @@ def ensemble(request):
 _USE_NV_INTEGRATOR = True
 
 
-def _alchemical_snapshot(context):
+def _benchmark_snapshot(context):
     state = context.getState(getEnergy=True, getForces=True)
     energy = float(state.getPotentialEnergy().value_in_unit(unit.kilojoule_per_mole))
     forces = np.asarray(state.getForces(asNumpy=True).value_in_unit(
         unit.kilojoule_per_mole/unit.nanometer)).copy()
     if not np.isfinite(energy) or not np.isfinite(forces).all():
-        raise AssertionError("Alchemical benchmark produced nonfinite energy or forces")
+        raise AssertionError("Benchmark produced nonfinite energy or forces")
     return energy, forces
 
 
@@ -1164,6 +1163,7 @@ def _bench_system(system_name: str, precision: str) -> dict:
     else:
         system, positions = _load_system(system_name)
     timestep_fs = float(alchemical.metadata["timestep_fs"]) if alchemical else TIMESTEP_FS
+    coupled = system_name in _CCMA_CONSTRAINTS
     _SYSTEM_NATOMS[system_name] = system.getNumParticles()  # for runtime plot labels
     system_xml = mm.XmlSerializer.serialize(system)
     platform = mm.Platform.getPlatformByName("CUDA")
@@ -1198,12 +1198,14 @@ def _bench_system(system_name: str, precision: str) -> dict:
     ctx_stock.setPositions(positions)
     if alchemical and alchemical.velocities is not None:
         ctx_stock.setVelocities(alchemical.velocities*unit.nanometer/unit.picosecond)
-    reference = _alchemical_snapshot(ctx_stock) if alchemical else None
+    if coupled:
+        ctx_stock.applyConstraints(integrator_stock.getConstraintTolerance())
+    reference = _benchmark_snapshot(ctx_stock) if alchemical else None
     stock_steps = _warmup(ctx_stock)
 
     stock_step_ms = _stabilize(lambda: _time_step(ctx_stock, stock_steps),
                                f"{system_name}/stock_step")
-    stock_final_energy = _alchemical_snapshot(ctx_stock)[0] if alchemical else None
+    stock_final_energy = _benchmark_snapshot(ctx_stock)[0] if alchemical or coupled else None
     stock_fe_ms = _stabilize(
         lambda: _time_force_and_energy(ctx_stock, positions),
         f"{system_name}/stock_fe")
@@ -1229,8 +1231,8 @@ def _bench_system(system_name: str, precision: str) -> dict:
         _add_npt_barostat(system_plugin, plugin=True)
     if _USE_NV_INTEGRATOR:
         # Nvidia integrator: periodic fused CoM removal (strip the stock every-step
-        # CMMotionRemover) + our own SETTLE/SHAKE, so the whole step is captured as
-        # one CUDA graph -- ON by default; CUPO_PLUGIN_CUDA_GRAPH=0 falls back
+        # CMMotionRemover) and whole-step CUDA graphs for eligible systems.
+        # Graphs are ON by default; CUPO_PLUGIN_CUDA_GRAPH=0 falls back
         # to the eager per-step-launch path (CudaLangevinMiddleKernel.cu).
         for _i, _f in enumerate(system_plugin.getForces()):
             if isinstance(_f, mm.CMMotionRemover):
@@ -1250,15 +1252,17 @@ def _bench_system(system_name: str, precision: str) -> dict:
     ctx_plugin = mm.Context(
         system_plugin, integrator_plugin, platform, {"Precision": precision})
     ctx_plugin.setPositions(positions)
+    if coupled:
+        ctx_plugin.applyConstraints(integrator_plugin.getConstraintTolerance())
     if alchemical and alchemical.velocities is not None:
         ctx_plugin.setVelocities(alchemical.velocities*unit.nanometer/unit.picosecond)
     validation = (_validate_alchemical_snapshot(
-        _alchemical_snapshot(ctx_plugin), reference, alchemical) if alchemical else None)
+        _benchmark_snapshot(ctx_plugin), reference, alchemical) if alchemical else None)
     plugin_steps = _warmup(ctx_plugin)
 
     plugin_step_ms = _stabilize(lambda: _time_step(ctx_plugin, plugin_steps),
                                 f"{system_name}/plugin_step")
-    plugin_final_energy = _alchemical_snapshot(ctx_plugin)[0] if alchemical else None
+    plugin_final_energy = _benchmark_snapshot(ctx_plugin)[0] if alchemical or coupled else None
     plugin_fe_ms = _stabilize(
         lambda: _time_force_and_energy(ctx_plugin, positions),
         f"{system_name}/plugin_fe")
@@ -1267,11 +1271,12 @@ def _bench_system(system_name: str, precision: str) -> dict:
         f"{system_name}/plugin_energy")
 
     if _USE_NV_INTEGRATOR:
-        print("WHOLE_STEP_GRAPH_COUNTS " + json.dumps({
-            "system": system_name, "precision": precision,
+        graph = {
             "captures": integrator_plugin.getWholeStepGraphCaptureCount(),
             "replays": integrator_plugin.getWholeStepGraphReplayCount(),
-        }), flush=True)
+        }
+        print("WHOLE_STEP_GRAPH_COUNTS " + json.dumps({
+            "system": system_name, "precision": precision, **graph}), flush=True)
     del ctx_plugin, integrator_plugin
 
     ms_per_day = 86_400_000.0
@@ -1293,12 +1298,23 @@ def _bench_system(system_name: str, precision: str) -> dict:
     results["speedup_energy"] = stock_energy_ms / plugin_energy_ms
     results["system_name"] = system_name
     results["precision"] = precision
+    if _USE_NV_INTEGRATOR:
+        results["whole_step_graph"] = graph
+    if coupled:
+        results["fixture"] = {
+            "constraints": str(_CCMA_CONSTRAINTS[system_name]),
+            "constraint_count": system.getNumConstraints(),
+            "constraint_tolerance": 1e-5,
+            "timestep_fs": timestep_fs,
+        }
+        validation = {}
     if alchemical:
         results["fixture"] = alchemical.benchmark_metadata()
         results["fixture"].update(plugin_method="Prolate", stock_method="PME",
             plugin_integrator="cuPo" if _USE_NV_INTEGRATOR else "OpenMM",
             stock_integrator="OpenMM", com_interval_steps=100,
             initial_velocities="vendored" if alchemical.velocities is not None else "zero")
+    if alchemical or coupled:
         validation.update(stock_final_energy_kj_mol=stock_final_energy,
                           plugin_final_energy_kj_mol=plugin_final_energy)
         results["validation"] = validation

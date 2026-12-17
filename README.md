@@ -8,6 +8,11 @@ cuPotential is a CUDA-X library for efficient computation of molecular interacti
 found in standard forcefields for molecular dynamics. Its OpenMM plugin provides
 nonbonded forces, an integrator, and a barostat backed by the cuPotential runtime.
 
+This branch builds the plugin for **OpenMM 8.6.1** by default and **8.4.0**
+on request. See the [source build and CCMA support](plugins/openmm/README.md#source-builds)
+and [GPU validation instructions](plugins/openmm/tests/README.md#gpu-validation).
+The chart above reports the original OpenMM 8.4.0 results.
+
 **[cuPotential documentation](https://docs.nvidia.com/cuda/cupotential)** contains
 installation instructions, examples, API guides, theory, and benchmarks.
 

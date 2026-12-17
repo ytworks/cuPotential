@@ -146,19 +146,34 @@ def _assert_gpu_exclusive():
 
 @pytest.fixture(scope="session")
 def plugin_dir():
-    """Ensure the NvidiaForce plugin is loaded; return its directory.
-
-    There is no --plugin-dir any more: nv_openmm_plugin loads the libraries that
-    ship with it, so the tests exercise the build that sits alongside the Python
-    package (plugins/openmm/build/cpp) and cannot be pointed at a second
-    one. Kept as a fixture so tests have an explicit "plugin is up" dependency.
-    """
-    # Importing loads the libraries and registers the CUDA kernels. This fixture
-    # gives tests an explicit "the plugin stack is available" dependency to declare.
-    # The module is on the path already: the tree's (above), or the installed one.
+    """Load the selected build and surface any ABI or registration error."""
     import nv_openmm_plugin
-    return Path(getattr(nv_openmm_plugin, "_PLUGIN_DIR",
-                        Path(nv_openmm_plugin.__file__).resolve().parent))
+    nv_openmm_plugin._load()
+    return Path(nv_openmm_plugin._PLUGIN_DIR)
+
+
+def minimize_water(context, max_iterations):
+    """Relax the TIP3P test box, then project to the MD constraint tolerance.
+
+    OpenMM 8.6 stiffens restraint springs between minimization passes. With
+    these freshly solvated boxes, a trial step can overflow the GPU gradient
+    and trigger a CPU retry, where CUDA-only forces are unavailable. Limit
+    spring stiffness during preparation only. Keep the plugin force active
+    throughout and propagate all minimizer errors.
+    """
+    import openmm as mm
+
+    integrator = context.getIntegrator()
+    tolerance = integrator.getConstraintTolerance()
+    if mm.version.short_version.startswith("8.6."):
+        try:
+            integrator.setConstraintTolerance(1e-3)
+            mm.LocalEnergyMinimizer.minimize(context, maxIterations=max_iterations)
+        finally:
+            integrator.setConstraintTolerance(tolerance)
+        context.applyConstraints(tolerance)
+    else:
+        mm.LocalEnergyMinimizer.minimize(context, maxIterations=max_iterations)
 
 
 def replace_nonbonded(system, npt_box_safety_factor=1.0, method=None):

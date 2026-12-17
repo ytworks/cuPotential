@@ -11,8 +11,8 @@
 //    (Ryckaert, Ciccotti and Berendsen 1977): every outer atom is constrained to
 //    the central atom only, and all outer atoms share one length and one mass.
 //
-// Constraints that fit neither shape would need a coupled solver, which the
-// plugin does not have; they are only counted.
+// Count the remaining constraints to select OpenMM's coupled solver (CCMA)
+// and determine whether its CUDA kernels can run inside a whole-step graph.
 //
 // The grouping, the order of the groups and the order of atoms within a group
 // are fixed: the solvers' rounding depends on atom order, and the device arrays

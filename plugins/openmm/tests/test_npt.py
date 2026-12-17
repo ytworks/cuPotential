@@ -62,7 +62,7 @@ import openmm as mm
 import openmm.unit as unit
 import openmm.app as app
 
-from conftest import record_observed, replace_nonbonded
+from conftest import minimize_water, record_observed, replace_nonbonded
 
 KJ = unit.kilojoule_per_mole
 NM = unit.nanometer
@@ -223,7 +223,7 @@ def test_npt_force_replay_box_param_matches_eager(plugin_dir):
     # Relax in a separate eager context (minimizing on the graph context would
     # capture the energy+force combo, not the force-only one we want to replay).
     ectx0, _, _ = _plugin_context(graph=False)
-    mm.LocalEnergyMinimizer.minimize(ectx0, maxIterations=200)
+    minimize_water(ectx0, 200)
     relaxed = _positions(ectx0)
 
     gctx, gi, _ = _plugin_context(graph=True)
@@ -253,7 +253,7 @@ def test_npt_bandcross_accuracy(request, plugin_dir, box_L):
     accumulator range (a documented limit, not a band-cross issue) -- the
     compression / down-cross path is covered physically by the barostat test."""
     pctx, pi, pos0 = _plugin_context(graph=True)
-    mm.LocalEnergyMinimizer.minimize(pctx, maxIterations=200)
+    minimize_water(pctx, 200)
     pi.step(60)                              # warm up + capture at BOX0 (ncx 5)
 
     scaled = pos0 * (box_L / BOX0)           # uniform scale -> physical config
@@ -291,7 +291,7 @@ def test_npt_expansion_sustained_replay(request, plugin_dir, capfd):
     """
     os.environ["CUPO_PLUGIN_GRAPH_TRACE"] = "1"
     pctx, pi, pos0 = _plugin_context(graph=True)
-    mm.LocalEnergyMinimizer.minimize(pctx, maxIterations=200)
+    minimize_water(pctx, 200)
     pi.step(60)                              # warm up + capture at BOX0 (ncx 5)
     assert capfd.readouterr().err.count("graph capture #") >= 1, \
         "trace not firing / graph never captured -- a later count of 0 is meaningless"
@@ -334,7 +334,7 @@ def test_npt_anisotropic_bandcross_energy(request, plugin_dir, Lx, Ly, Lz):
     (read with no intervening step, i.e. no overflow-contaminated dynamics)
     is unchanged for every up/down/same axis combination."""
     pctx, pi, pos0 = _plugin_context(graph=True)
-    mm.LocalEnergyMinimizer.minimize(pctx, maxIterations=200)
+    minimize_water(pctx, 200)
     pi.step(60)                              # warm + capture at cubic BOX0
 
     scaled = pos0.copy()
@@ -362,7 +362,7 @@ def test_npt_anisotropic_dilation_forces(request, plugin_dir, Lx, Ly, Lz):
     -> recapture). Dilation keeps forces physical (in the int32 range), so assert
     BOTH energy and forces are unchanged."""
     pctx, pi, _ = _plugin_context(graph=True)
-    mm.LocalEnergyMinimizer.minimize(pctx, maxIterations=200)
+    minimize_water(pctx, 200)
     pi.step(60)                              # warm + capture at cubic BOX0
     pctx.setPeriodicBoxVectors(*_ortho(Lx, Ly, Lz))   # box only (no setPositions)
     pi.step(1)
@@ -387,7 +387,7 @@ def test_npt_barostat_band_cross_under_graph(request, plugin_dir):
     pctx, pi, pos = _plugin_context(graph=True, barostat_bar=50.0)
     pctx.setPeriodicBoxVectors(*_cube(5.42))
     pctx.setPositions(pos * (5.42 / BOX0) * NM)   # dilute, just above the boundary
-    mm.LocalEnergyMinimizer.minimize(pctx, maxIterations=300)
+    minimize_water(pctx, 300)
 
     # Snapshot during the run, compare afterwards -- the reference is another
     # plugin context and must not be built inside the window (see _plugin_reference).
@@ -424,7 +424,7 @@ def test_npt_repeated_bandcross_no_recapture(plugin_dir, capfd):
     os.environ["CUPO_PLUGIN_GRAPH_TRACE"] = "1"
     # safety 2.0 -> max grid floor(5*2/0.9)=11 cells/axis, room for many up-crosses.
     pctx, pi, _ = _plugin_context(graph=True, safety=2.0)
-    mm.LocalEnergyMinimizer.minimize(pctx, maxIterations=200)
+    minimize_water(pctx, 200)
     pi.step(60)                 # warm up + capture a force-only graph at ncx 5
     # Sanity: the trace mechanism works and the graph really was captured -- so a
     # later count of 0 means "no recapture", not "trace never fired".
@@ -458,7 +458,7 @@ def test_npt_setpos_no_recapture(request, plugin_dir, capfd):
     agreement that rules that out."""
     os.environ["CUPO_PLUGIN_GRAPH_TRACE"] = "1"
     pctx, pi, _ = _plugin_context(graph=True)
-    mm.LocalEnergyMinimizer.minimize(pctx, maxIterations=200)
+    minimize_water(pctx, 200)
     pi.step(60)                              # warm + capture force-only graph at ncx 5
     relaxed = _positions(pctx)
     warm = capfd.readouterr().err
@@ -508,7 +508,7 @@ def test_npt_box_oscillation_no_recapture(request, plugin_dir, capfd):
     """
     os.environ["CUPO_PLUGIN_GRAPH_TRACE"] = "1"
     pctx, pi, _ = _plugin_context(graph=True)
-    mm.LocalEnergyMinimizer.minimize(pctx, maxIterations=200)
+    minimize_water(pctx, 200)
     pi.step(60)                              # warm + capture a force-only graph at ncx 5
     warm = capfd.readouterr().err
     assert warm.count("graph capture #") >= 1, (
@@ -562,7 +562,8 @@ def test_npt_bandcross_beyond_envelope_fails_hard(plugin_dir):
     script = textwrap.dedent(f"""
         import os, sys, random
         import numpy as np
-        sys.path[:0] = {PLUGIN_PATH!r}
+        sys.path[:0] = {PLUGIN_PATH!r} + [{str(Path(__file__).resolve().parent)!r}]
+        from conftest import minimize_water
         import openmm as mm, openmm.unit as unit, openmm.app as app
         import nv_openmm_plugin
         NM = unit.nanometer
@@ -592,7 +593,7 @@ def test_npt_bandcross_beyond_envelope_fails_hard(plugin_dir):
         ctx = mm.Context(system, integ, mm.Platform.getPlatformByName("CUDA"),
                          {{"Precision": "mixed"}})
         ctx.setPositions(pos * NM)
-        mm.LocalEnergyMinimizer.minimize(ctx, maxIterations=100)
+        minimize_water(ctx, 100)
         integ.step(60)   # warm + lock the envelope at ncx 5
         ctx.getState(getEnergy=True)  # surface any setup failure before arming
         print("ARMED_OCCUPANCY_OVERFLOW", flush=True)

@@ -11,9 +11,8 @@
 //
 // The df64 path exists because the constraint solvers are fp64-ALU-bound on
 // consumer GPUs (fp64 at ~1/64 fp32): fltflt does the geometry with fp32 ops at
-// near-double accuracy. Storage is unchanged (velm/posDelta are float4 in single,
-// double4 in mixed; posq is float4 + optional float4 correction), so the ABI and
-// host side are identical -- only the in-kernel arithmetic type changes. A
+// near-double accuracy. OpenMM's buffers use float4 in single and double4 in
+// mixed for velocities and displacements (see CVD below for private storage). A
 // mixed-precision position (posq + posqCorrection) is already a normalized
 // float-float pair, so it loads into fltflt for ~free.
 //
@@ -33,6 +32,7 @@
 #endif
 #include <cuda/std/cmath>   // fltflt.h uses cuda::std::isfinite but doesn't include it
 #include <cub/block/block_reduce.cuh>   // the CoM block reductions
+#include <type_traits>
 #include "fltflt.hpp"
 #include "common.cuh"   // MM_FORCE_SCALE + the float3/double3/float4 operators
 
@@ -110,15 +110,12 @@ static __device__ __forceinline__ double4 storeC4(ff4 v) {
     return make_double4((double)v.x, (double)v.y, (double)v.z, (double)v.w);
 }
 // --- delta-buffer storage (posDelta / plannedDisplacement) ---------------------
-// These two are the ONLY buffers in the step that nothing outside this file reads.
-// plannedDisplacement is ours outright; posDelta is OpenMM-allocated but every OpenMM path that
-// reads it clears or overwrites it first (CommonKernels.cpp:446 clears before
-// applyConstraints; IntegrationUtilities.cpp:952 raw-copies velm over it), State
-// retrieval never touches it, and on our side part2 writes it before part3 reads it
-// over the identical `v.w != 0` atom set -- part2's two launches partition ALL atoms
-// (CudaLangevinMiddleKernel.cu:463).
+// plannedDisplacement is private. posDelta is OpenMM-allocated, but outside the
+// integration step OpenMM clears or overwrites it before reading. During the
+// step, only the CCMA path hands posDelta to OpenMM. In that case the drift and
+// commit kernels use the same native storage as velm for posDelta alone.
 //
-// So for fltflt they hold the hi/lo pair DIRECTLY (ff4a below) instead of a double,
+// Private displacements in fltflt hold the hi/lo pair DIRECTLY (ff4a below),
 // and the double round-trip -- 2x F2F.F64.F32 + a DADD per component, on a 1:64-rate
 // fp64 pipe -- disappears. ff4a is 32 bytes, the same footprint as the double4 OpenMM
 // allocated, so this reinterprets the existing storage rather than resizing it.
@@ -142,6 +139,7 @@ template<> struct CVD<fltflt>  { using s4 = ff4a; };
 
 static __device__ __forceinline__ float4  loadD4(const float4& s,  float*)  { return s; }
 static __device__ __forceinline__ double4 loadD4(const double4& s, double*) { return s; }
+static __device__ __forceinline__ ff4     loadD4(const double4& s, fltflt* tag) { return loadC4(s, tag); }
 static __device__ __forceinline__ ff4     loadD4(const ff4a& s,    fltflt*) { return ff4{s.x,s.y,s.z,s.w}; }
 static __device__ __forceinline__ float4  storeD4(float4 v)  { return v; }
 static __device__ __forceinline__ double4 storeD4(double4 v)  { return v; }
@@ -327,9 +325,9 @@ __global__ void langevinKick(int numAtoms, int paddedNumAtoms, typename CV<Real>
 // langevinCoefficients holds decay and noise (see ouDrift). Both displacement buffers receive the
 // result: posDelta is corrected by the position constraints, plannedDisplacement keeps the
 // uncorrected one for stage 3.
-template<class Real, bool LIST>
+template<class Real, bool LIST, class Delta>
 __global__ void langevinDrift(int numAtoms, const int* __restrict__ atomList, typename CV<Real>::s4* __restrict__ velm,
-                              typename CVD<Real>::s4* __restrict__ posDelta, typename CVD<Real>::s4* __restrict__ plannedDisplacement,
+                              Delta* __restrict__ posDelta, typename CVD<Real>::s4* __restrict__ plannedDisplacement,
                               const typename CV<Real>::s* __restrict__ langevinCoefficients,
                               const typename CV<Real>::s2* __restrict__ dt,
                               const unsigned* __restrict__ stepCount, unsigned seed) {
@@ -345,15 +343,18 @@ __global__ void langevinDrift(int numAtoms, const int* __restrict__ atomList, ty
         const unsigned step = __ldg(stepCount);
         const typename CV<Real>::v4 d = ouDrift<Real>(v, decay, noise, halfStep, (unsigned) i, step, seed);
         velm[i] = storeC4(v);
-        posDelta[i] = storeD4(d);
+        if constexpr (std::is_same_v<Delta, typename CVD<Real>::s4>)
+            posDelta[i] = storeD4(d);
+        else
+            posDelta[i] = storeC4(d);  // fltflt -> double4 for OpenMM's constraint kernels
         plannedDisplacement[i] = storeD4(d);
     }
 }
 
 // Stage 3 over atoms [0, numAtoms).
-template<class Real>
+template<class Real, class Delta>
 __global__ void langevinCommit(int numAtoms, float4* __restrict__ posq, typename CV<Real>::s4* __restrict__ velm,
-                               const typename CVD<Real>::s4* __restrict__ posDelta,
+                               const Delta* __restrict__ posDelta,
                                const typename CVD<Real>::s4* __restrict__ plannedDisplacement,
                                const typename CV<Real>::s2* __restrict__ dt, float4* __restrict__ posqCorrection) {
     const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -362,7 +363,8 @@ __global__ void langevinCommit(int numAtoms, float4* __restrict__ posq, typename
     const Real invStep = nvrecip(Real(__ldg(&dt[0].y)));
     Real* tag = nullptr;
     const typename CV<Real>::s4 stored = velm[i];
-    const typename CVD<Real>::s4 movedRaw = ldgS4(posDelta + i), plannedRaw = ldgS4(plannedDisplacement + i);
+    const Delta movedRaw = ldgS4(posDelta + i);
+    const typename CVD<Real>::s4 plannedRaw = ldgS4(plannedDisplacement + i);
     typename CV<Real>::v4 p = loadPos4<Real>(posq, posqCorrection, i);
     typename CV<Real>::v4 v = loadC4(stored, tag);
     // Computed for every atom and stored only for one with mass: the double build

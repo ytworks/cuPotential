@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 # run_build — Build the OpenMM Nvidia/Cupo plugin.
-# Produces: build/libOpenMMNvidia.so, build/libOpenMMNvidiaCUDA.so
+# Each build/openmm-<series>/ holds its own libraries, SWIG and package/.
 #
 # Prerequisites (in docker): OpenMM at /opt/openmm, CUDA toolkit.
 # The cupo runtime (libcupo.so) is built automatically if needed.
@@ -11,13 +11,24 @@ PS4='+[$(date +%T)] '
 set -xeuo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BUILD_DIR="$SCRIPT_DIR/build"
 
 # A test run that was handed the built plugin sets CI_TEST_STAGE, and builds nothing.
 if [ -n "${CI_TEST_STAGE:-}" ]; then
     echo "=== openmm: skipping build (CI_TEST_STAGE) ==="
     exit 0
 fi
+
+OPENMM=/opt/openmm
+OPENMM_VERSION=$("$OPENMM/bin/python" -c 'import openmm.version; print(openmm.version.short_version)')
+if [[ "$OPENMM_VERSION" != "${CUPO_OPENMM_VERSION:-$OPENMM_VERSION}" ]]; then
+    echo "Requested OpenMM $CUPO_OPENMM_VERSION but $OPENMM contains $OPENMM_VERSION" >&2
+    exit 1
+fi
+case "$OPENMM_VERSION" in
+    8.4.*|8.6.*) ;;
+    *) echo "Unsupported OpenMM $OPENMM_VERSION (expected 8.4.x or 8.6.x)" >&2; exit 1 ;;
+esac
+BUILD_DIR="$SCRIPT_DIR/build/openmm-${OPENMM_VERSION%.*}"
 
 # cupo is two directories up in every tree this runs in, with its headers in
 # include/ and its libraries in build/:
@@ -76,10 +87,9 @@ if [ -x "$TIMED_COMPILE" ]; then
     CMAKE_ARGS+=(-DCMAKE_PROJECT_INCLUDE="${TIMED_COMPILE%/*}/timed-link.cmake")
 fi
 
-OPENMM=/opt/openmm
-
 cmake -S "$SCRIPT_DIR" -B "$BUILD_DIR" \
     -DCMAKE_BUILD_TYPE=Release \
+    -DNV_OPENMM_EXPECTED_VERSION="$OPENMM_VERSION" \
     -DOPENMM_INCLUDE_DIR="$OPENMM/include" \
     -DOPENMM_CORE_LIBRARY="$OPENMM/lib/libOpenMM.so" \
     -DOPENMM_CUDA_LIBRARY="$OPENMM/lib/plugins/libOpenMMCUDA.so" \
@@ -88,25 +98,29 @@ cmake -S "$SCRIPT_DIR" -B "$BUILD_DIR" \
     -DSWIG_EXECUTABLE="$OPENMM/bin/swig" \
     "${CMAKE_ARGS[@]}"
 
-make -C "$BUILD_DIR" -j"$(nproc)"
+cmake --build "$BUILD_DIR" --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}"
 
 echo ""
-echo "=== Build complete ==="
+echo "=== Compiled OpenMM $OPENMM_VERSION plugin ==="
 echo "  libOpenMMNvidia.so:     $BUILD_DIR/cpp/libOpenMMNvidia.so"
 echo "  libOpenMMNvidiaCUDA.so: $BUILD_DIR/cpp/platforms/cuda/libOpenMMNvidiaCUDA.so"
-echo "  _nvplugin.so:       $SCRIPT_DIR/cpp/swig/_nvplugin.so"
+echo "  _nvplugin.so:       $BUILD_DIR/cpp/swig/_nvplugin.so"
 
-# Populate python package directory for wheel building
-PKG="$SCRIPT_DIR/python/nv_openmm_plugin"
+# Keep the entire wheel/conda input tree separate for each OpenMM ABI.
+STAGE="$BUILD_DIR/package"
+PKG="$STAGE/python/nv_openmm_plugin"
 mkdir -p "$PKG/lib"
+cp "$SCRIPT_DIR"/{VERSION,README.md,pyproject.toml,setup.py,LICENSE,LICENSE-*.txt,NOTICE,THIRD-PARTY.txt} "$STAGE/"
+cp -R "$SCRIPT_DIR/recipe" "$STAGE/"
+cp "$SCRIPT_DIR"/python/nv_openmm_plugin/*.py "$PKG/"
 cp -f "$BUILD_DIR/cpp/libOpenMMNvidia.so" "$PKG/lib/"
 cp -f "$BUILD_DIR/cpp/platforms/cuda/libOpenMMNvidiaCUDA.so" "$PKG/lib/"
 # libcupo goes in under its SONAME, libcupo.so.<ABI>: the name the plugin's
 # libraries ask the loader for. One file with that name and no links, since a
 # wheel cannot hold a symlink. libcupo.so is the link to it (a library built
 # before the SONAME was versioned is a file, and keeps its name).
-if [ -f "$BUILD_DIR/libcupo.so" ]; then
-    CUPO_FROM="$BUILD_DIR"
+if [ -f "$SCRIPT_DIR/build/libcupo.so" ]; then
+    CUPO_FROM="$SCRIPT_DIR/build"
 else
     CUPO_FROM="$CUPO_LIB"
 fi
@@ -116,8 +130,8 @@ cp -fL "$CUPO_FROM/$CUPO_SONAME" "$PKG/lib/$CUPO_SONAME"
 # Compact convolution is part of libcupo.so. Remove the separate backend left
 # by packages built before the libraries were unified.
 rm -f "$PKG/lib/libcupo_compact.so"
-cp -f "$SCRIPT_DIR/cpp/swig/_nvplugin.so" "$PKG/"
-cp -f "$SCRIPT_DIR/cpp/swig/nvplugin.py" "$PKG/"
+cp -f "$BUILD_DIR/cpp/swig/_nvplugin.so" "$PKG/"
+cp -f "$BUILD_DIR/cpp/swig/nvplugin.py" "$PKG/"
 # Libcupo includes the standalone Lepton expression frontend. Preserve its
 # upstream notices alongside every redistributed copy of the runtime.
 mkdir -p "$PKG/notices"
@@ -132,4 +146,5 @@ cp -f "$CUPO_LIB/third_party/"OpenMM-Bonded-*.txt "$PKG/notices/"
 cp -fL "$SCRIPT_DIR/NOTICE" "$SCRIPT_DIR/THIRD-PARTY.txt" "$SCRIPT_DIR/LICENSE" \
     "$SCRIPT_DIR/LICENSE-apache.txt" "$SCRIPT_DIR/LICENSE-cupo.txt" \
     "$PKG/notices/"
-python3 "$SCRIPT_DIR/write_package_metadata.py" --runtime-dir "$CUPO_LIB" --plugin-root "$SCRIPT_DIR"
+python3 "$SCRIPT_DIR/write_package_metadata.py" --runtime-dir "$CUPO_LIB" --build-dir "$BUILD_DIR" --plugin-root "$STAGE"
+echo "  Packaging directory: $STAGE"

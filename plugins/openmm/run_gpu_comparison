@@ -1,0 +1,38 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Measure clean snapshots of the last 8.4-only release and this commit on one GPU.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
+export NV_GPU="${NV_GPU:-0}"
+baseline=$(git rev-parse --verify 'fbfc4cb^{commit}')
+candidate=$(git rev-parse --verify HEAD)
+mkdir -p plugins/openmm/build
+run=$(mktemp -d "$PWD/plugins/openmm/build/comparison.XXXXXXXX")
+echo "Results in $run"
+printf 'baseline %s\ncandidate %s\n' "$baseline" "$candidate" | tee "$run/commits"
+mkdir "$run/base" "$run/new"
+git archive "$baseline" | tar -x -C "$run/base"
+git archive "$candidate" | tar -x -C "$run/new"
+
+# The old launcher does not forward a host CI_JOB_ID. Set it inside the
+# container so that all three repetitions have distinct measurement files.
+selector='test_plugin_throughput and (dhfr-mixed-npt or tyk2-mixed-npt or bace-mixed-npt or water_100k-mixed-npt or apoa1-mixed-npt or dhfr_allbonds-mixed-npt or dhfr_hangles-mixed-npt)'
+measure_snapshot() (
+    cd "$run/$1"
+    CUPO_OPENMM_VERSION="$2" ./run_docker env CI_JOB_ID="trial-$3" \
+        ./run_test openmm_bench openmm_bench_triclinic -k "$selector"
+)
+for trial in 1 2 3; do
+    measure_snapshot base 8.4.0 "$trial"
+    measure_snapshot new 8.4.0 "$trial"
+    measure_snapshot new 8.6.1 "$trial"
+done
+
+out=plugins/openmm/build/bench-results
+status=0
+for version in 8.4.0 8.6.1; do
+    python3 plugins/openmm/compare_benchmarks.py "$run/base/$out" \
+        "$run/new/$out/openmm-$version" || status=$?
+done
+exit "$status"

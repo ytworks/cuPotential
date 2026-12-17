@@ -131,10 +131,8 @@ static inline int gridFor(int n, int block) {
 // How velm/posDelta/plannedDisplacement (s4), dt (s2) and langevinCoefficients (s) are stored in MEMORY for
 // a given compute type: float* in single, double* in mixed.
 template<class Real> using NvS4 = typename NvOpenMM::CV<Real>::s4;
-// posDelta/plannedDisplacement only: for fltflt these hold the hi/lo pair directly rather than a
-// double, skipping the fp64 round-trip. Same 32-byte stride, so it reinterprets the
-// buffer OpenMM already allocated. See the CVD note in Constraints.cuh for why these
-// two buffers are safe to relayout and velm is not.
+// Private displacements use hi/lo pairs directly for fltflt, skipping the fp64
+// round-trip. When OpenMM solves the constraints, posDelta uses NvS4 instead.
 template<class Real> using NvS4D = typename NvOpenMM::CVD<Real>::s4;
 template<class Real> using NvS2 = typename NvOpenMM::CV<Real>::s2;
 template<class Real> using NvS  = typename NvOpenMM::CV<Real>::s;
@@ -153,25 +151,25 @@ static void nvlmi_part1(cudaStream_t stream, int numAtoms, int paddedNumAtoms,
 
 // With atomIdx null, stage 2 runs over atoms [0, numAtoms); otherwise over the
 // numAtoms atom indices in atomIdx.
-template<class Real>
+template<class Real, class Delta = NvS4D<Real>>
 static void nvlmi_part2(cudaStream_t stream, int numAtoms, const void* atomIdx,
                         void* velm, void* posDelta, void* plannedDisplacement, const void* langevinCoefficients, const void* dt,
                         const void* stepCount, unsigned int seed) {
     if (atomIdx != nullptr)
         NvOpenMM::langevinDrift<Real, true><<<gridFor(numAtoms, NV_BLOCK), NV_BLOCK, 0, stream>>>(
-            numAtoms, (const int*) atomIdx, (NvS4<Real>*) velm, (NvS4D<Real>*) posDelta, (NvS4D<Real>*) plannedDisplacement,
+            numAtoms, (const int*) atomIdx, (NvS4<Real>*) velm, (Delta*) posDelta, (NvS4D<Real>*) plannedDisplacement,
             (const NvS<Real>*) langevinCoefficients, (const NvS2<Real>*) dt, (const unsigned int*) stepCount, seed);
     else
         NvOpenMM::langevinDrift<Real, false><<<gridFor(numAtoms, NV_BLOCK), NV_BLOCK, 0, stream>>>(
-            numAtoms, nullptr, (NvS4<Real>*) velm, (NvS4D<Real>*) posDelta, (NvS4D<Real>*) plannedDisplacement,
+            numAtoms, nullptr, (NvS4<Real>*) velm, (Delta*) posDelta, (NvS4D<Real>*) plannedDisplacement,
             (const NvS<Real>*) langevinCoefficients, (const NvS2<Real>*) dt, (const unsigned int*) stepCount, seed);
 }
 
-template<class Real>
+template<class Real, class Delta = NvS4D<Real>>
 static void nvlmi_part3(cudaStream_t stream, int numAtoms,
                         void* posq, void* velm, void* posDelta, void* plannedDisplacement, const void* dt, void* posqCorrection) {
     NvOpenMM::langevinCommit<Real><<<gridFor(numAtoms, NV_BLOCK), NV_BLOCK, 0, stream>>>(
-        numAtoms, (float4*) posq, (NvS4<Real>*) velm, (const NvS4D<Real>*) posDelta, (const NvS4D<Real>*) plannedDisplacement,
+        numAtoms, (float4*) posq, (NvS4<Real>*) velm, (const Delta*) posDelta, (const NvS4D<Real>*) plannedDisplacement,
         (const NvS2<Real>*) dt, (float4*) posqCorrection);
 }
 
@@ -243,6 +241,10 @@ static const double NV_BOLTZ = 0.00831446261815324;
 // Steps to run eagerly before capturing the per-step graph (lets OpenMM settle:
 // first-run allocations, an initial atom reorder).
 static const int NV_GRAPH_WARMUP = 25;
+// OpenMM 8.6 CudaIntegrationUtilities::applyConstraintsImpl uses a single
+// device kernel through this many CCMA constraints. Above it, convergence
+// checks synchronize a host event on stream 0, which cannot be captured.
+static constexpr int NV_GRAPH_MAX_CCMA_CONSTRAINTS = 1024;
 
 // Fetch an OpenMM/our ComputeArray's device address as a raw void* for the launchers.
 static inline void* dptr(OpenMM::CudaContext& cu, OpenMM::ArrayInterface& a) {
@@ -268,17 +270,18 @@ CudaIntegrateLangevinMiddleStepKernel::~CudaIntegrateLangevinMiddleStepKernel() 
         cudaEventDestroy(constraintJoin);
 }
 
-// Sort the System's constraints into SETTLE and SHAKE clusters
-// (ConstraintClusters.hpp) and build our own device arrays from them, so the
-// whole step can run on our capturable stream. numLeftoverConstraints counts
-// constraints neither solver takes; initialize() rejects those Systems.
+// OpenMM's constraint calls solve SETTLE and SHAKE along with CCMA, so a system
+// requiring CCMA needs neither our cluster arrays nor the fused atom layout.
 void CudaIntegrateLangevinMiddleStepKernel::buildConstraintClusters(const OpenMM::System& system) {
     const ConstraintClusters found = findConstraintClusters(system);
+    numLeftoverConstraints = found.numLeftoverConstraints;
+    if (numLeftoverConstraints > 0)
+        return;
+
     const vector<OpenMM::mm_int4>& settleA = found.settleAtoms;
     const vector<OpenMM::mm_float2>& settleP = found.settleParams;
     const vector<OpenMM::mm_int4>& shakeA = found.shakeAtoms;
     const vector<OpenMM::mm_float4>& shakeP = found.shakeParams;
-    numLeftoverConstraints = found.numLeftoverConstraints;
 
     numSettle = (int) settleA.size();
     numShake = (int) shakeA.size();
@@ -799,15 +802,7 @@ void CudaIntegrateLangevinMiddleStepKernel::initialize(const OpenMM::System& sys
     graphCaptured = false;
     graphWarmup = 0;
 
-    // Build our OWN SETTLE + SHAKE constraint data (so the whole step can run on a
-    // capturable stream). We implement only SETTLE (rigid water) and SHAKE
-    // (H-clusters); coupled constraints need CCMA, which we do not have, so reject
-    // such systems here rather than integrate them incorrectly.
     buildConstraintClusters(system);
-    if (numLeftoverConstraints > 0)
-        throw OpenMM::OpenMMException("LangevinMiddleIntegrator does not support " +
-                to_string(numLeftoverConstraints) + " constraint(s) that require CCMA "
-                "(only SETTLE and SHAKE constraints are implemented).");
 
     // Virtual sites cost one kernel a step, and only where a system has any. They
     // carry no mass, so Part1/2/3 already skip them on `v.w != 0` and no constraint
@@ -837,12 +832,15 @@ void CudaIntegrateLangevinMiddleStepKernel::initialize(const OpenMM::System& sys
     const char* integratorGraph = getenv("CUPO_PLUGIN_INTEGRATOR_GRAPH");
     const bool fusedInGraph = integratorGraph != nullptr && integratorGraph[0] == '1';
     const bool graphsOn = nvCudaGraphEnabled();
-    graphEnabled = graphsOn && (!useFused || fusedInGraph);
+    // OpenMM's solvers use the current queue, which only the whole-step capture
+    // switches. A component graph on ownStream would split a step across queues.
+    graphEnabled = graphsOn && numLeftoverConstraints == 0 && (!useFused || fusedInGraph);
     const char* wholeEnv = std::getenv("CUPO_PLUGIN_WHOLE_STEP_GRAPH");
     if (wholeEnv && std::string(wholeEnv) != "0" && std::string(wholeEnv) != "1")
         throw OpenMM::OpenMMException("CUPO_PLUGIN_WHOLE_STEP_GRAPH must be 0 or 1");
     // Whole-step capture is independent of the component graph setting.
-    wholeEnabled = nvCudaGraphEnabled() && (!wholeEnv || std::string(wholeEnv) == "1") && cc.getNumContexts() == 1;
+    wholeEnabled = graphsOn && (!wholeEnv || std::string(wholeEnv) == "1") && cc.getNumContexts() == 1 &&
+                   numLeftoverConstraints <= NV_GRAPH_MAX_CCMA_CONSTRAINTS;
     // Barostat state updates run outside capture. Other allowed forces have no
     // per-step host updates or stock neighbor lists. Exclude subclasses too.
     wholeBoxDependent = hasVsites;
@@ -907,14 +905,8 @@ void CudaIntegrateLangevinMiddleStepKernel::initialize(const OpenMM::System& sys
 }
 
 
-// Launch the whole step with our OWN SETTLE/SHAKE via the AOT launchers on `stream`.
-// Order matches OpenMM's applyConstraints sequence: incr -> Part1 -> {settleVel,
-// shakeVel} -> Part2 -> {settlePos, shakePos} -> Part3. The braces are literal: the
-// two halves of a constraint block are independent and run CONCURRENTLY, SHAKE on
-// its own stream (see `constrain` below). Ordering between blocks is unchanged, so
-// the result is identical to the serial order it replaces -- the solvers never see
-// each other's atoms. SHAKE-vel operates on velm (bound to its posDelta slot). Runs
-// both eagerly (stream 0) and under graph capture (our own stream).
+// Part1 -> velocity constraints -> Part2 -> position constraints -> Part3.
+// Only systems with independent SETTLE/SHAKE clusters can split this work.
 template<class Real>
 void CudaIntegrateLangevinMiddleStepKernel::launchStepT(cudaStream_t stream, int numAtoms,
         int paddedNumAtoms, const LangevinMiddleIntegrator& integrator) {
@@ -929,11 +921,23 @@ void CudaIntegrateLangevinMiddleStepKernel::launchStepT(cudaStream_t stream, int
     void* coefficients = dptr(cu, langevinCoefficients);
     void* stepNumber = dptr(cu, stepCount);
     void* posqCorr = mixedPrec ? dptr(cu, cc.getPosqCorrection()) : nullptr;
+    const double tol = integrator.getConstraintTolerance();
+
+    nvlmi_part1<Real>(stream, numAtoms, paddedNumAtoms, velm, force, dt, stepNumber);
+    if (numLeftoverConstraints > 0) {
+        // Keep the plugin's BAOAB and Philox stages. Only the displacement
+        // exchanged with OpenMM needs its native layout (double4 in mixed).
+        integration.applyVelocityConstraints(tol);
+        nvlmi_part2<Real, NvS4<Real>>(stream, numAtoms, nullptr, velm, posDelta, planned, coefficients, dt, stepNumber, seed);
+        integration.applyConstraints(tol);
+        nvlmi_part3<Real, NvS4<Real>>(stream, numAtoms, posq, velm, posDelta, planned, dt, posqCorr);
+        return;
+    }
+
     void* sAtoms = numSettle ? dptr(cu, settleAtoms) : nullptr;
     void* sParams = numSettle ? dptr(cu, settleParams) : nullptr;
     void* kAtoms = numShake ? dptr(cu, shakeAtoms) : nullptr;
     void* kParams = numShake ? dptr(cu, shakeParams) : nullptr;
-    double tol = integrator.getConstraintTolerance();
 
     // ONE fork spanning both constraint blocks AND the Part2 between them.
     //
@@ -961,7 +965,6 @@ void CudaIntegrateLangevinMiddleStepKernel::launchStepT(cudaStream_t stream, int
     // than long enough to saturate it: at 64 threads/block dhfr runs SHAKE as ~13
     // blocks and SETTLE as ~110 on a 170-SM part, so a second solver runs beside the
     // first for close to free.
-    nvlmi_part1<Real>(stream, numAtoms, paddedNumAtoms, velm, force, dt, stepNumber);
     if (constraintOverlap) {
         void* shakeIdx = dptr(cu, part2ShakeIdx);
         void* otherIdx = dptr(cu, part2OtherIdx);

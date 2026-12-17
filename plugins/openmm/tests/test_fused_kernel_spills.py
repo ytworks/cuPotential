@@ -9,10 +9,10 @@ instantiation needs more, ptxas spills to local memory, and the step slows down
 by a few percent: on the RTX 6000 Ada, H20 and L20 that was the whole gap to the
 earlier integrator. The spills come back silently with any change that keeps
 more values live, so this test reads the built library's resource usage and
-fails when a fused kernel for sm_89 or sm_90 has a stack frame.
+fails when a fused kernel for sm_89, sm_90 or sm_120 has a stack frame.
 
 The check runs on the host (cuobjdump), not on the GPU, so it covers every
-architecture the library was built for, whatever card the test runs on. The
+listed architecture in the library, whatever card the test runs on. The
 native-double instantiations are left out: they run only on GPUs with fast FP64,
 where the cost of a spill is a separate question.
 """
@@ -25,7 +25,7 @@ import subprocess
 
 import pytest
 
-_ARCHS = ("sm_89", "sm_90")
+_ARCHS = ("sm_89", "sm_90", "sm_120")
 _KERNEL = "fusedLangevinMiddleStep"
 
 

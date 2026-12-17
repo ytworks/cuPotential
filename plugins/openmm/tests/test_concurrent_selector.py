@@ -4,6 +4,7 @@
 """OpenMM invokes the joined selector once, before any force/energy graph."""
 import ctypes
 import json
+import re
 import numpy as np
 import pytest
 import openmm as mm
@@ -59,8 +60,12 @@ def test_concurrent_selector_first_energy_and_replay(plugin_dir, monkeypatch, ca
             context.getState(getEnergy=True)
             ctypes.CDLL(None).fflush(None)
             captured = capfd.readouterr()
-            if convolution == 'auto' and reciprocal_mode != 'dispersion' and 'compact convolution mesh=' not in captured.err:
-                pytest.skip('compact convolution unavailable for this build/GPU/grid')
+            if convolution == 'auto' and reciprocal_mode != 'dispersion':
+                config = re.search(r'\[nv-plugin cupo\] convolution mesh=.*? compact=([01]) mode=auto',
+                                   captured.err)
+                assert config, captured.err
+                if config[1] == '0':
+                    pytest.skip('compact convolution unavailable for this build/GPU/grid')
             report = captured.out
             choices = [json.loads(line.split(' ',1)[1]) for line in report.splitlines()
                        if line.startswith('PIECE_AUTOTUNE ')]
